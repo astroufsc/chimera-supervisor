@@ -201,6 +201,95 @@ def test_nan_reading_is_treated_as_unavailable():
     assert not evaluate({"condition": "humidity", "below": 90}, ctx).passed
 
 
+def test_rain_state_raining_and_dry():
+    ctx = make_context()
+    ctx.weather_stations[0].values["raining"] = True
+    assert evaluate({"condition": "rain"}, ctx).passed  # state defaults to raining
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
+    assert not evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+    ctx.weather_stations[0].values["raining"] = False
+    assert not evaluate({"condition": "rain", "state": "raining"}, ctx).passed
+    assert evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+
+
+def test_rain_station_without_sensor_is_skipped():
+    ctx = make_context()
+    from .fakes import FakeWeatherStation
+
+    ctx.weather_stations[0].values["raining"] = None  # no rain sensor here
+    ctx.weather_stations.append(FakeWeatherStation(raining=True))
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
+
+
+def test_rain_fail_safe_when_no_station_answers():
+    # every station stale or sensorless: assume the worst in both directions,
+    # so a dead sensor closes the site and never releases it
+    ctx = make_context()
+    ctx.weather_stations[0].stale = True
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
+    assert not evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+    ctx.weather_stations[0].stale = False
+    ctx.weather_stations[0].values["raining"] = None
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
+    assert not evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+
+
+def test_rain_dry_for_duration_needs_the_full_streak():
+    ctx = make_context()
+    memory = TransientMemory()
+    cfg = {"condition": "rain", "state": "dry", "for": "30m"}
+
+    ctx.weather_stations[0].values["raining"] = True
+    assert not evaluate(cfg, ctx, memory).passed  # raining: timer pinned to now
+    ctx.weather_stations[0].values["raining"] = False
+    assert not evaluate(cfg, ctx, memory).passed  # dry, but the streak is 0
+
+    # 29 minutes of dry is still not enough; 30 releases
+    memory.set(ctx.utcnow() - datetime.timedelta(minutes=29))
+    assert not evaluate(cfg, ctx, memory).passed
+    memory.set(ctx.utcnow() - datetime.timedelta(minutes=30))
+    assert evaluate(cfg, ctx, memory).passed
+
+
+def test_rain_resuming_resets_the_dry_streak():
+    # 25 dry minutes then a single drop must start the 30 m over, not release
+    ctx = make_context()
+    memory = TransientMemory()
+    cfg = {"condition": "rain", "state": "dry", "for": "30m"}
+
+    memory.set(ctx.utcnow() - datetime.timedelta(minutes=25))
+    ctx.weather_stations[0].values["raining"] = True
+    assert not evaluate(cfg, ctx, memory).passed
+    ctx.weather_stations[0].values["raining"] = False
+    assert not evaluate(cfg, ctx, memory).passed
+    assert ctx.utcnow() - memory.get() < datetime.timedelta(minutes=1)
+
+
+def test_rain_gated_streak_is_forgotten_on_reset():
+    # the index-0 trap: a `for:` behind a failing sibling must not keep ageing
+    condition = parse_condition(
+        {"condition": "rain", "state": "dry", "for": "30m"}, "t"
+    )
+    memory = TransientMemory()
+    memory.set(datetime.datetime(2026, 1, 1))
+    condition.reset(memory)
+    assert memory.get() is None
+
+
+def test_rain_round_trips_through_config():
+    cfg = {"condition": "rain", "state": "dry", "for": "30m"}
+    assert parse_condition(cfg, "test").to_config() == cfg
+    assert parse_condition({"condition": "rain"}, "test").to_config() == {
+        "condition": "rain",
+        "state": "raining",
+    }
+
+
+def test_rain_rejects_unknown_state():
+    with pytest.raises(ConfigError):
+        parse_condition({"condition": "rain", "state": "drizzle"}, "test")
+
+
 def test_threshold_requires_exactly_one_direction():
     with pytest.raises(ConfigError):
         parse_condition({"condition": "humidity", "above": 1, "below": 2}, "test")
