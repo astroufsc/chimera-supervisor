@@ -93,6 +93,20 @@ temperature minus dew point)::
   pass (assume bad weather), ``for:`` thresholds fail (never reopen on
   stale data). After a ``for:`` threshold passes, its timer restarts.
 
+``rain`` — is it raining, from the station's rain sensor rather than from
+what rain later does to the humidity or the cloud cover::
+
+    - condition: rain
+      state: raining           # raining (default) | dry
+    - condition: rain
+      state: dry
+      for: 30m                 # "the last rain was over half an hour ago"
+
+  Stations are asked in order and the first one implementing
+  ``is_raining()`` with fresh data decides. When none answers — all stale,
+  or none has a rain sensor — the unsafe reading wins in both directions:
+  ``raining`` passes and ``dry`` fails.
+
 ``flag`` — instrument operation flags and lock keys::
 
     - condition: flag

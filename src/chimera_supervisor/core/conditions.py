@@ -618,6 +618,105 @@ class DewGapCondition(WeatherThresholdCondition):
         return ws.temperature() - ws.dew_point()
 
 
+@dataclass(frozen=True)
+class RainCondition(Condition):
+    """``state: raining`` (default) or ``dry``, from the first fresh station
+    implementing ``is_raining()``.  ``for:`` requires the state to hold that
+    long.  With no answer the unsafe reading wins: ``raining`` passes and
+    ``dry`` fails."""
+
+    kind: ClassVar[str] = "rain"
+
+    state: str = "raining"  # "raining" | "dry"
+    duration: datetime.timedelta | None = None
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "RainCondition":
+        label = "condition: rain"
+        check_keys(
+            cfg, kind=label, source=source, allowed={"condition", "state", "for"}
+        )
+        state = as_choice(
+            cfg.get("state", "raining"),
+            {"raining", "dry"},
+            kind=label,
+            key="state",
+            source=source,
+        )
+        duration = None
+        if "for" in cfg:
+            try:
+                duration = parse_duration(cfg["for"], default_unit="h")
+            except ValueError as e:
+                raise ConfigError(f"{label}: for: {e}", source=source) from None
+        return cls(state=state, duration=duration)
+
+    def to_config(self) -> dict:
+        out: dict = {"condition": self.kind, "state": self.state}
+        if self.duration is not None:
+            out["for"] = format_duration(self.duration)
+        return out
+
+    def _read_first_fresh(self, ctx: Context) -> bool | None:
+        for ws in ctx.weather_stations:
+            try:
+                if not _is_fresh(ws, ctx):
+                    continue
+                value = ws.is_raining()
+            except Exception:
+                # no rain sensor here; a later station may have one
+                continue
+            if value is not None:
+                return bool(value)
+        return None
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        raining = self._read_first_fresh(ctx)
+        if raining is None:
+            unsafe = self.state == "raining"
+            return Result(
+                unsafe,
+                "no fresh rain data — assuming "
+                + (
+                    "raining (fail-safe)"
+                    if unsafe
+                    else "raining, so not dry (fail-safe)"
+                ),
+            )
+
+        holds = raining if self.state == "raining" else not raining
+        observed = "raining" if raining else "dry"
+
+        if self.duration is None:
+            return Result(holds, f"it is {observed}")
+
+        now = ctx.utcnow()
+        if not holds:
+            memory.set(now)
+            return Result(False, f"it is {observed}")
+        since = memory.get()
+        if since is None:
+            memory.set(now)
+            return Result(
+                False,
+                f"it is {observed}; started timing {format_duration(self.duration)}",
+            )
+        elapsed = now - since
+        if elapsed >= self.duration:
+            memory.set(now)  # restart the timer after a successful pass
+            return Result(True, f"{observed} for {format_duration(elapsed)}")
+        return Result(
+            False,
+            f"{observed} for {format_duration(elapsed)}"
+            f" (< {format_duration(self.duration)})",
+        )
+
+    def reset(self, memory: MemorySlot) -> None:
+        # see WeatherThresholdCondition.reset
+        if self.duration is not None:
+            memory.set(None)
+
+
 # --------------------------------------------------------------------------
 # flags and operator interaction
 # --------------------------------------------------------------------------

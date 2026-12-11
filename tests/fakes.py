@@ -148,6 +148,7 @@ class FakeWeatherStation:
             "wind_speed": 5.0,
             "dew_point": 5.0,
             "sky_transparency": 90.0,
+            "raining": False,  # None: no rain sensor, is_raining() raises
             **values,
         }
         self.stale = False
@@ -172,6 +173,11 @@ class FakeWeatherStation:
 
     def sky_transparency(self):
         return self.values["sky_transparency"]
+
+    def is_raining(self):
+        if self.values["raining"] is None:
+            raise NotImplementedError("no rain sensor on this station")
+        return self.values["raining"]
 
 
 class FakeSwitch:
