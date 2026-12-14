@@ -388,6 +388,41 @@ def test_evening_reference_survives_utc_midnight():
         assert result.passed, f"{reference}: {result.message}"
 
 
+class _MorningAfterSite(FakeSite):
+    """09:47 UT in December at T80S: sunrise was 09:35, sunset is 23:40."""
+
+    def __init__(self):
+        super().__init__(ut=datetime.datetime(2026, 12, 14, 9, 47))
+        self.sunset_time = datetime.datetime(2026, 12, 14, 23, 40)
+        self.sunrise_time = datetime.datetime(2026, 12, 14, 9, 35)
+
+
+def test_evening_reference_is_not_rolled_back_after_sunrise():
+    """After sunrise, `after: sunset` means tonight's sunset."""
+    ctx = make_context(site=_MorningAfterSite())
+    for reference in ("sunset", "sunset_twilight_begin", "sunset_twilight_end"):
+        result = evaluate({"condition": "time", "after": reference}, ctx)
+        assert not result.passed, f"{reference}: {result.message}"
+    result = evaluate({"condition": "time", "after": "sunset", "offset": "-2h15m"}, ctx)
+    assert not result.passed, result.message
+
+
+def test_evening_before_condition_is_false_after_sunrise():
+    """After sunrise, `before:` an evening event is false until 12 h before it."""
+    ctx = make_context(site=_MorningAfterSite())
+    for reference in ("sunset", "sunset_twilight_begin", "sunset_twilight_end"):
+        result = evaluate({"condition": "time", "before": reference}, ctx)
+        assert not result.passed, f"{reference}: {result.message}"
+    cool_m1 = {"condition": "time", "before": "sunset_twilight_end", "offset": "-30m"}
+    assert not evaluate(cool_m1, ctx).passed
+
+    # within 12 h of tonight's twilight end (00:40): true
+    afternoon = _MorningAfterSite()
+    afternoon._ut = datetime.datetime(2026, 12, 14, 14, 0)
+    result = evaluate(cool_m1, make_context(site=afternoon))
+    assert result.passed, result.message
+
+
 def test_morning_reference_is_not_rolled_back():
     """The correction must not touch sunrise: in the afternoon the next
     sunrise is >12 h away, and rolling it back would make `after: sunrise`
