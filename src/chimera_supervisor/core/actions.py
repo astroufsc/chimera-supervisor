@@ -1203,7 +1203,7 @@ class ConfigureSchedulerAction(Action):
 
     def execute(self, ctx: Context) -> None:
         try:
-            count = _load_scheduler_programs(self.file)
+            count = _load_scheduler_programs(self.file, ctx.log)
         except Exception as e:
             _broadcast(ctx, f"Could not configure scheduler from {self.file}: {e!r}")
             try:
@@ -1221,12 +1221,14 @@ class ConfigureSchedulerAction(Action):
         )
 
 
-def _load_scheduler_programs(filename: str) -> int:
+def _load_scheduler_programs(filename: str, log: logging.Logger | None = None) -> int:
     """Clear chimera's scheduler queue and load programs from a YAML file.
 
     Mirrors chimera's own ``chimera-sched`` YAML loader (``cli/sched.py``) so
-    files written for that tool work unchanged here.
+    files written for that tool work unchanged here. An action key that the
+    action does not have is logged, where ``chimera-sched`` drops it silently.
     """
+    log = log or logging.getLogger(__name__)
     import yaml
     from chimera.controllers.scheduler.model import (
         AutoFlat,
@@ -1304,8 +1306,17 @@ def _load_scheduler_programs(filename: str) -> int:
                     act.dome_tracking = None if tracking == "None" else tracking
             else:
                 for key, value in actconfig.items():
-                    if key != "action" and hasattr(act, key):
+                    if key == "action":
+                        continue
+                    if hasattr(act, key):
                         setattr(act, key, value)
+                    else:
+                        log.warning(
+                            "%s: %s action has no %r; ignored",
+                            filename,
+                            actconfig["action"],
+                            key,
+                        )
             program.actions.append(act)
         programs.append(program)
 
