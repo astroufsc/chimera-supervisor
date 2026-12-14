@@ -236,11 +236,9 @@ class DomeAction(Action):
             elif self.do == "slew":
                 azimuth = self.azimuth
                 if azimuth == "oppose_sun":
-                    # sunpos() returns (alt, az) floats on the chimera fork
-                    # but a Position of Coords upstream; Coord arithmetic
-                    # yields a Coord, which f"{...:.1f}" cannot format
-                    _, sun_az = ctx.site.sunpos()
-                    azimuth = (float(sun_az) + 180.0) % 360.0
+                    # sun_azimuth() returns a float, which crosses the bus;
+                    # sunpos() returns a Position, which does not
+                    azimuth = (ctx.site.sun_azimuth() + 180.0) % 360.0
                 azimuth = float(azimuth)
                 dome.stand()
                 _broadcast(ctx, f"Moving dome to azimuth {azimuth:.1f}...")
