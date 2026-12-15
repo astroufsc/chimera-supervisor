@@ -17,7 +17,7 @@ class FakeSite:
         self._ut = ut
         self.sunset_time = ut.replace(hour=22, minute=0) - datetime.timedelta(days=1)
         self.sunrise_time = ut.replace(hour=10, minute=0)
-        self.sun_alt_az = (-30.0, 60.0)
+        self.sun_az = 60.0
 
     def ut(self):
         return self._ut
@@ -40,8 +40,8 @@ class FakeSite:
     def sunrise_twilight_end(self, date=None):
         return self.sunrise_time - datetime.timedelta(minutes=30)
 
-    def sunpos(self, date=None):
-        return self.sun_alt_az
+    def sun_azimuth(self, date=None):
+        return self.sun_az
 
 
 class FakeDome:

@@ -205,8 +205,13 @@ class TimeCondition(Condition):
         # resumed and the dome stayed shut. Morning references are exempt:
         # during the night the coming sunrise is genuinely ahead of us, and
         # rolling one back would fire lock_dome_on_sunrise in the afternoon.
-        if self.reference.startswith("sunset") and reference - now > datetime.timedelta(
-            hours=12
+        # After sunrise an evening condition is false until 12 h before its
+        # event, as in legacy's TimeHandler: `after:` keeps the coming event,
+        # `before:` the rolled-back one, which has passed.
+        if (
+            self.reference.startswith("sunset")
+            and reference - now > datetime.timedelta(hours=12)
+            and (self.when == "before" or now < naive_utc(site.sunrise(now.date())))
         ):
             reference -= datetime.timedelta(days=1)
         # The mirror wrap: MORNING references resolve from today's midnight,
