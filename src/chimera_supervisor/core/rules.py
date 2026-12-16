@@ -20,6 +20,19 @@ no ``reopen_`` limit the ``close_`` limit is used, and with no
 ``reopen_after`` the reason ends at once.  ``action: close`` (the default)
 closes the dome while the reason holds; ``action: stop`` only stops the
 observing and keeps the dome open.
+
+The key ``open:`` says when the rules may open the dome, and with which
+checklist item::
+
+    safety:
+      open:
+        procedure: open_dome_at_sunset
+        sun_below: 0
+        before_dawn: 1h
+        conditions:
+          - condition: flag
+            instrument: robobs
+            is: ready
 """
 
 import datetime
@@ -27,9 +40,10 @@ import re
 from dataclasses import dataclass
 
 from chimera_supervisor.core import weather
+from chimera_supervisor.core.conditions import Condition, parse_condition
 from chimera_supervisor.core.durations import parse_duration
 from chimera_supervisor.core.exceptions import ConfigError
-from chimera_supervisor.core.parsing import as_choice, as_float, check_keys
+from chimera_supervisor.core.parsing import as_choice, as_float, as_str, check_keys
 
 #: the top-level key of the section in a checklist file
 SECTION = "safety"
@@ -85,6 +99,21 @@ class Rules:
     reasons: tuple[Reason, ...] = ()
     #: the file that has the section
     source: str = ""
+    #: when the rules open the dome; None: they never open it
+    open: "Open | None" = None
+
+
+@dataclass(frozen=True)
+class Open:
+    """The ``open:`` key of the section: the rules run the checklist item
+    ``procedure`` when no reason holds, the sun is below ``sun_below`` and
+    stays below it for ``before_dawn``, and every condition passes."""
+
+    procedure: str
+    #: degrees
+    sun_below: float
+    before_dawn: datetime.timedelta = datetime.timedelta(hours=1)
+    conditions: tuple[Condition, ...] = ()
 
 
 def _duration(value: object, *, kind: str, key: str, source: str) -> datetime.timedelta:
@@ -183,9 +212,46 @@ def parse_section(cfg: object, source: str) -> Rules:
         )
     return Rules(
         reasons=tuple(
-            parse_reason(str(name), value, source) for name, value in cfg.items()
+            parse_reason(str(name), value, source)
+            for name, value in cfg.items()
+            if name != "open"
         ),
         source=source,
+        open=parse_open(cfg["open"], source) if "open" in cfg else None,
+    )
+
+
+def parse_open(cfg: object, source: str) -> Open:
+    kind = f"{SECTION}: open"
+    if not isinstance(cfg, dict):
+        raise ConfigError(f"{kind}: expected a mapping, got {cfg!r}", source=source)
+    check_keys(
+        cfg,
+        kind=kind,
+        source=source,
+        allowed={"procedure", "sun_below", "before_dawn", "conditions"},
+        required={"procedure", "sun_below"},
+    )
+    sun_below = _limit(
+        "sun", cfg["sun_below"], kind=kind, key="sun_below", source=source
+    )
+    before_dawn = _duration(
+        cfg.get("before_dawn", "1h"), kind=kind, key="before_dawn", source=source
+    )
+    conditions = cfg.get("conditions") or []
+    if not isinstance(conditions, list):
+        raise ConfigError(f"{kind}: conditions: expected a list", source=source)
+    parsed = tuple(parse_condition(c, f"{source}: {kind}") for c in conditions)
+    for condition in parsed:
+        # the conditions run on the safety loop, which must not wait for an
+        # answer of the operator
+        if condition.kind == "ask_operator":
+            raise ConfigError(f"{kind}: conditions: no ask_operator", source=source)
+    return Open(
+        procedure=as_str(cfg["procedure"], kind=kind, key="procedure", source=source),
+        sun_below=sun_below,
+        before_dawn=before_dawn,
+        conditions=parsed,
     )
 
 

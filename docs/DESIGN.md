@@ -177,6 +177,7 @@ read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
 safety_period:           NEW  time between two cycles of the safety loop (s, default 10)
 safety_read_timeout:     NEW  bound on the reads of the safety snapshot (s, default 5)
 safety_rules:            NEW  the rules of the safety section: off (default) | shadow | act
+                              (the open procedure is the safety section's `open:` key)
 ```
 
 ## Repository split
@@ -366,7 +367,20 @@ loop, after the safety items of each cycle. The controller key `safety_rules` sw
   failure streak with the backoff of the items (`RETRY_CYCLES`,
   `RETRY_MAX_WAIT`): the first failure is broadcast, the later ones are
   logged, and the try that works after them is broadcast. `keep` does
-  nothing. The rules never open the dome.
+  nothing.
+- The open (`Runner._open`), in shadow and act mode, when the section has
+  an `open:` key: when the action is `open-allowed`, the sun at the
+  snapshot time and every 10 minutes after it up to `before_dawn` is
+  below `sun_below`, and the `open:` conditions pass on the safety
+  context, the rules give the responses of the `procedure` item to
+  `Supervisor._hand_off`, which the main loop runs. In shadow mode they
+  log it instead. They do it once, and again only after a cycle in which
+  one of these requirements failed, so an unlock reopens the dome only
+  with enough night left and with the site's conditions met (for example
+  robobs ready). The dome's state is not a requirement: after a `stop`
+  reason ends, the procedure runs again on an open dome, to start the
+  observing again. If the main loop runs the procedure after a reason has
+  started, the close of the next safety cycle closes the dome again.
 - The state is in memory only. A restart starts each reason as holding,
   so after a restart a reason ends only after `reopen_after` of good data.
   In act mode a restart with the dome open closes it.

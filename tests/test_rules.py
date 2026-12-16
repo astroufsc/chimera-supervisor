@@ -153,3 +153,70 @@ def test_validate_reports_a_bad_section(tmp_path, capsys):
     )
     assert cli.main(["validate", str(tmp_path)]) == 1
     assert "reopen_below (20) must be below close_above (16)" in capsys.readouterr().out
+
+
+OPEN = """
+safety:
+  sun: {close_above: 0}
+  open:
+    procedure: open_dome_at_sunset
+    sun_below: -10
+    conditions:
+      - condition: flag
+        instrument: robobs
+        is: ready
+open_dome_at_sunset:
+  responses:
+    - action: dome
+      do: open_slit
+"""
+
+
+def test_the_open_key():
+    doc = yaml.safe_load(OPEN)
+    parsed = rules.read_section(doc, "t")
+    assert [reason.name for reason in parsed.reasons] == ["sun"]
+    assert parsed.open.procedure == "open_dome_at_sunset"
+    assert parsed.open.sun_below == -10
+    assert parsed.open.before_dawn == datetime.timedelta(hours=1)
+    assert [c.to_config() for c in parsed.open.conditions] == [
+        {"condition": "flag", "instrument": "robobs", "is": "ready"}
+    ]
+    assert [item.name for item in checklist.parse_document(doc, "t")] == [
+        "open_dome_at_sunset"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("{sun_below: -10}", "missing required key"),
+        ("{procedure: x}", "missing required key"),
+        ("{procedure: x, sun_below: -100}", "outside -90 to 90"),
+        ("{procedure: x, sun_below: -10, before_dawn: 1}", "duration with its unit"),
+        ("{procedure: x, sun_below: -10, when: []}", "unknown key"),
+        ("{procedure: x, sun_below: -10, conditions: {condition: rain}}", "a list"),
+        (
+            "{procedure: x, sun_below: -10, conditions: [{condition: ask_operator, "
+            "question: open}]}",
+            "no ask_operator",
+        ),
+        (
+            "{procedure: x, sun_below: -10, conditions: [{condition: clouds}]}",
+            "unknown",
+        ),
+    ],
+)
+def test_an_open_key_that_does_not_load(text, match):
+    with pytest.raises(ConfigError, match=match):
+        section(f"safety:\n  open: {text}\n")
+
+
+def test_the_open_procedure_must_be_an_item(tmp_path):
+    (tmp_path / "a.yaml").write_text(OPEN)
+    assert checklist.load_directory(tmp_path).rules.open.procedure == (
+        "open_dome_at_sunset"
+    )
+    (tmp_path / "a.yaml").write_text(OPEN.replace("procedure: open_", "procedure: x_"))
+    with pytest.raises(ConfigError, match="no item named 'x_dome_at_sunset'"):
+        checklist.load_directory(tmp_path)

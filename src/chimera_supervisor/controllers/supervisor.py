@@ -115,7 +115,7 @@ class Supervisor(ChimeraObject):
         "safety_read_timeout": 5.0,
         # the rules of the checklist's safety section: off, shadow (each
         # safety cycle logs the action that they choose) or act (they also
-        # close the dome and stop the observing)
+        # close the dome, stop the observing and run the open procedure)
         "safety_rules": "off",
     }
 
@@ -647,7 +647,12 @@ class Supervisor(ChimeraObject):
             ", ".join(reason.name for reason in section.reasons) or "no reasons",
         )
         return safety_rules.Runner(
-            section, self._rules_mode, self.log, previous=self._rules
+            section,
+            self._rules_mode,
+            self.log,
+            previous=self._rules,
+            procedure=section.open and self.engine.item(section.open.procedure),
+            hand_off=self._hand_off,
         )
 
     #: how long an operator command waits for the current checklist cycle

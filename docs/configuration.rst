@@ -153,7 +153,7 @@ The controller key ``safety_rules`` says what the rules do:
   close is sent also when the slit cannot be read. After a close that
   fails, the next try waits 1, 2, 4 and then 8 cycles, and at most 10
   minutes. The first failure is broadcast, and so is the try that works
-  after it. The rules do not open the dome.
+  after it. The rules open the dome only through the ``open:`` key below.
 
 Each cycle, a reason holds while its value is past the ``close_`` limit,
 and until its value has stayed past the ``reopen_`` limit for
@@ -171,6 +171,40 @@ action is:
 * else ``keep`` when ``manual`` holds,
 * else ``stop`` when a reason with ``action: stop`` holds,
 * else ``open-allowed``.
+
+The key ``open:`` of the section says when the rules open the dome, and
+with which checklist item::
+
+    safety:
+      open:
+        procedure: open_dome_at_sunset   # the name of a checklist item
+        sun_below: 0                     # degrees
+        before_dawn: 1h                  # default 1h
+        conditions:                      # optional
+          - condition: flag
+            instrument: robobs
+            is: ready
+
+The rules may open the dome when the action is ``open-allowed``, the sun is
+below ``sun_below`` and stays below it for ``before_dawn`` (checked every
+10 minutes), and every condition in ``conditions`` passes. In ``act`` mode
+they then broadcast it and give the responses of ``procedure`` to the main
+loop, which runs them as it runs the responses that a safety item hands
+off. They do this once, and again only after one of these requirements
+has stopped holding in between: so after the last reason ends, after
+``manual`` or ``operator`` is released, and at the start of each night. In
+``shadow`` mode they log that they would run it, and while the action is
+``open-allowed`` they log why they may not open yet, when that changes.
+
+* ``procedure`` must name an item of the checklist. Give it no
+  ``conditions:``, or ``active: false``, so that it does not also run by
+  itself. In ``act`` mode the supervisor warns about one that would.
+* ``conditions`` are checklist conditions, without ``ask_operator``. They
+  run on the safety loop and read its snapshot, which has the domes and
+  the weather stations, so a condition over another instrument is
+  unknown. An unknown condition does not pass. Use them for what the site
+  needs before an open, for example that robobs is ready.
+* Without ``open:``, the rules never open the dome.
 
 The state of the reasons is kept in memory. After a restart each reason
 holds until its value has stayed past the ``reopen_`` limit for

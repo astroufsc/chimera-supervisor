@@ -12,8 +12,11 @@ import yaml
 
 from chimera_supervisor.controllers.supervisor import Supervisor
 from chimera_supervisor.core import rules, safety_rules, snapshot
+from chimera_supervisor.core.actions import StopAllAction
+from chimera_supervisor.core.checklist import ChecklistItem
 from chimera_supervisor.core.engine import Engine
 from chimera_supervisor.core.exceptions import ConfigError
+from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 from chimera_supervisor.notification import RecordingNotifier
 from chimera_supervisor.persistence.state import StateStore
 
@@ -452,6 +455,151 @@ def test_act_mode_in_the_safety_cycle(tmp_path):
     assert instruments["/Dome/0"].calls == ["close_slit"]
 
 
+OPEN = """
+safety:
+  humidity: {close_above: 98}
+  open:
+    procedure: open_dome_at_sunset
+    sun_below: -10
+    before_dawn: 1h
+    conditions:
+      - condition: flag
+        instrument: robobs
+        is: ready
+"""
+
+
+class RisingSun:
+    """A sun that rises 10 degrees an hour from -40 at T0: it crosses -10
+    at T0 + 3 h."""
+
+    def altitude(self, when):
+        return -40.0 + 10.0 * (when - T0) / datetime.timedelta(hours=1)
+
+
+def opening(mode="act"):
+    """Cycles over a runner with an ``open:`` key, whose hand-offs the test
+    reads."""
+    cycles = Cycles(OPEN)
+    cycles.ctx.sun = RisingSun()
+    cycles.ctx.flags.set_flag("robobs", Flag.READY)
+    procedure = ChecklistItem("open_dome_at_sunset", responses=[StopAllAction()])
+    handed = []
+    runner = safety_rules.Runner(
+        cycles.tracker.rules,
+        mode,
+        logging.getLogger("test.open"),
+        procedure=procedure,
+        hand_off=lambda item, responses: handed.append(item.name),
+    )
+    runner.tracker = cycles.tracker
+
+    def cycle(minutes=1.0, **values):
+        cycles.run(minutes, slit=False, **values)
+        runner.cycle(cycles.ctx, [])
+
+    return cycles.ctx, cycle, handed
+
+
+def test_the_open_procedure_runs_once_after_the_last_reason_ends(caplog):
+    ctx, cycle, handed = opening()
+    cycle(humidity=99.0)
+    cycle(humidity=99.0)
+    assert handed == []
+
+    cycle()
+    assert handed == ["open_dome_at_sunset"]
+    assert ctx.notifier.messages[-1] == (
+        "safety rules: no reason holds; running the open procedure open_dome_at_sunset"
+    )
+    cycle()
+    cycle()
+    assert handed == ["open_dome_at_sunset"]
+
+    # a reason that starts and ends again opens again
+    cycle(humidity=99.0)
+    cycle()
+    assert handed == ["open_dome_at_sunset"] * 2
+
+
+def test_no_open_without_a_night_long_enough(caplog):
+    ctx, cycle, handed = opening()
+    with caplog.at_level(logging.INFO, logger="test.open"):
+        # T0 + 2 h 1 m: the sun is at -19.8, and it rises above -10 in 59 m
+        cycle(121)
+        cycle()
+    assert handed == []
+    assert [
+        r.getMessage() for r in caplog.records if "does not open" in r.getMessage()
+    ] == [
+        "safety rules (act): the dome does not open yet: less than 1h before the "
+        "sun rises above -10 deg"
+    ]
+    cycle(60)
+    assert handed == []
+    ctx.sun = None
+    cycle()
+    assert handed == []
+
+
+def test_no_open_until_the_conditions_pass(caplog):
+    ctx, cycle, handed = opening()
+    ctx.flags.set_flag("robobs", Flag.ERROR)
+    with caplog.at_level(logging.INFO, logger="test.open"):
+        cycle()
+        cycle()
+    assert handed == []
+    assert [
+        r.getMessage() for r in caplog.records if "does not open" in r.getMessage()
+    ] == [
+        "safety rules (act): the dome does not open yet: condition flag is false: "
+        "robobs flag is error"
+    ]
+    ctx.flags.set_flag("robobs", Flag.READY)
+    cycle()
+    assert handed == ["open_dome_at_sunset"]
+
+
+def test_manual_and_operator_block_the_open():
+    ctx, cycle, handed = opening()
+    ctx.flags.lock("dome", "manual")
+    cycle()
+    ctx.flags.unlock("dome", "manual")
+    ctx.flags.lock("dome", "operator")
+    cycle()
+    assert handed == []
+    ctx.flags.unlock("dome", "operator")
+    cycle()
+    assert handed == ["open_dome_at_sunset"]
+
+
+def test_shadow_mode_only_logs_the_open(caplog):
+    _, cycle, handed = opening("shadow")
+    with caplog.at_level(logging.INFO, logger="test.open"):
+        cycle()
+        cycle()
+    assert handed == []
+    assert [
+        r.getMessage() for r in caplog.records if "open procedure" in r.getMessage()
+    ] == ["safety rules (shadow): would run the open procedure open_dome_at_sunset"]
+
+
+def test_the_open_procedure_runs_on_the_main_loop(tmp_path, caplog):
+    document = OPEN + (
+        "open_dome_at_sunset:\n  responses:\n    - action: dome\n      do: open_slit\n"
+    )
+    supervisor, instruments = supervisor_over_fakes(tmp_path, document, "act")
+    for name in ("robobs", "site"):
+        supervisor.store.register_instrument(name)
+        supervisor.store.set_flag(name, Flag.READY)
+    supervisor.store.set_flag("dome", Flag.READY)
+    supervisor._safety_cycle()
+    assert instruments["/Dome/0"].calls == []
+
+    supervisor._run_handed_off()
+    assert instruments["/Dome/0"].calls == ["open_slit"]
+
+
 def supervisor_over_fakes(tmp_path, document, mode):
     """A Supervisor over the fakes with its checklist loaded, and no loop
     running: the test runs the cycles."""
@@ -474,6 +622,7 @@ def supervisor_over_fakes(tmp_path, document, mode):
     supervisor.get_proxy = instruments.__getitem__
     # the stations stamp the fake site's clock
     supervisor._simulated_clock = True
+    supervisor._site_sun = FakeSun()
     for name in ("site", "dome", "weatherstations"):
         supervisor.store.register_instrument(name)
     supervisor.engine = Engine(

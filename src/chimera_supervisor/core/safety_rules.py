@@ -7,23 +7,27 @@ and the action that they choose.
 
 The controller key ``safety_rules`` says what the rules do: ``off``;
 ``shadow``, which only logs the action; or ``act``, which also closes the
-dome and stops the observing.
+dome, stops the observing, and runs the open procedure after the last
+reason ends.
 """
 
 import dataclasses
 import datetime
 import logging
-from collections.abc import Sequence
+import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from chimera_supervisor.core import weather
-from chimera_supervisor.core.actions import StopAllAction, _guarded_close
+from chimera_supervisor.core.actions import Action, StopAllAction, _guarded_close
+from chimera_supervisor.core.checklist import ChecklistItem
+from chimera_supervisor.core.conditions import Result, TransientMemory
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.durations import format_duration
 from chimera_supervisor.core.engine import RETRY_MAX_WAIT, _Retry
 from chimera_supervisor.core.exceptions import ConfigError
-from chimera_supervisor.core.rules import Reason, Rules
+from chimera_supervisor.core.rules import Open, Reason, Rules
 
 #: the values of the controller key ``safety_rules``
 MODES = ("off", "shadow", "act")
@@ -37,6 +41,9 @@ CLOSE, KEEP, STOP, OPEN = "close", "keep", "stop", "open-allowed"
 #: ``operator`` closes the dome, and ``manual`` keeps the dome as it is and
 #: stops the automation
 HOLDS = {"operator": CLOSE, "manual": KEEP}
+
+#: the step at which the open checks that the sun stays below ``sun_below``
+NIGHT_STEP = datetime.timedelta(minutes=10)
 
 
 def parse_mode(value: object) -> str:
@@ -213,6 +220,11 @@ class Runner:
     send the close to the domes in each cycle until the slit of every dome
     reads closed.  After a close that fails, the next try waits 1, 2, 4 and
     then 8 cycles, and at most RETRY_MAX_WAIT, as a failed item does.
+
+    With an ``open:`` key, when the action is open-allowed, the sun stays
+    below ``sun_below`` for ``before_dawn`` and the conditions pass, the
+    rules give the responses of ``procedure`` to ``hand_off``, once, until
+    one of these stops holding.  In shadow mode they log that instead.
     """
 
     def __init__(
@@ -221,6 +233,8 @@ class Runner:
         mode: str,
         log: logging.Logger,
         previous: "Runner | None" = None,
+        procedure: ChecklistItem | None = None,
+        hand_off: Callable[[ChecklistItem, list[Action]], None] | None = None,
     ):
         self.mode = mode
         self.log = log
@@ -231,6 +245,22 @@ class Runner:
         self._acted: str | None = previous._acted if previous else None
         #: the failure streak of the close
         self._retry: _Retry | None = previous._retry if previous else None
+        #: the item that opens the dome, and who runs it
+        self.procedure = procedure
+        self.hand_off = hand_off
+        #: why the dome may not open, as last logged; None when it may
+        self._waiting: str | None = previous._waiting if previous else None
+        #: True after the open, until the rules may not open
+        self._opened = previous._opened if previous else False
+        self._memories = [
+            TransientMemory() for _ in (rules.open.conditions if rules.open else ())
+        ]
+        if mode == "act" and procedure is not None and not procedure.manual:
+            log.warning(
+                "safety rules: the open procedure %s has conditions, and it "
+                "also runs on them",
+                procedure.name,
+            )
 
     def cycle(self, ctx: Context, ran: Sequence[str]) -> Decision | None:
         """Run the rules once, after the safety items of the cycle.  ``ran``
@@ -258,6 +288,7 @@ class Runner:
             )
         if self.mode == "act":
             self._act(ctx, decision, slit)
+        self._open(ctx, decision)
         return decision
 
     def _act(self, ctx: Context, decision: Decision, slit: str) -> None:
@@ -328,6 +359,70 @@ class Runner:
             retry.wait_cycles(),
             RETRY_MAX_WAIT,
         )
+
+    def _open(self, ctx: Context, decision: Decision) -> None:
+        """Run the open procedure, once, when the rules may open the dome."""
+        opening = self.tracker.rules.open
+        if opening is None:
+            return
+        waiting = "a reason holds"
+        if decision.action == OPEN:
+            try:
+                waiting = self._waiting_for(ctx, opening)
+            except Exception as e:
+                waiting = f"the night is unknown ({e!r})"
+        if waiting is not None:
+            if decision.action == OPEN and waiting != self._waiting:
+                self.log.info(
+                    "safety rules (%s): the dome does not open yet: %s",
+                    self.mode,
+                    waiting,
+                )
+            self._waiting, self._opened = waiting, False
+            return
+        self._waiting = None
+        if self._opened:
+            return
+        self._opened = True
+        if self.mode != "act":
+            self.log.info(
+                "safety rules (%s): would run the open procedure %s",
+                self.mode,
+                opening.procedure,
+            )
+            return
+        message = (
+            f"safety rules: no reason holds; running the open procedure "
+            f"{opening.procedure}"
+        )
+        self.log.info(message)
+        _broadcast(ctx, message)
+        self.hand_off(self.procedure, list(self.procedure.responses))
+
+    def _waiting_for(self, ctx: Context, opening: Open) -> str | None:
+        """Why the dome may not open in this cycle, or None when it may."""
+        if ctx.snapshot is None or ctx.sun is None:
+            return "the sun is unknown"
+        # the night is on, and it stays on for before_dawn
+        steps = max(1, math.ceil(opening.before_dawn / NIGHT_STEP))
+        for step in range(steps + 1):
+            when = ctx.snapshot.time + opening.before_dawn * step / steps
+            if ctx.sun.altitude(when) >= opening.sun_below:
+                if step == 0:
+                    return f"the sun is not below {opening.sun_below:g} deg"
+                return (
+                    f"less than {format_duration(opening.before_dawn)} before "
+                    f"the sun rises above {opening.sun_below:g} deg"
+                )
+        for condition, memory in zip(opening.conditions, self._memories, strict=True):
+            try:
+                result = condition.evaluate(ctx, memory)
+            except Exception as e:
+                result = Result(None, repr(e))
+            if result.passed is not True:
+                state = "unknown" if result.passed is None else "false"
+                return f"condition {condition.kind} is {state}: {result.message}"
+        return None
 
     def _closed_again(self, ctx: Context) -> None:
         message = (

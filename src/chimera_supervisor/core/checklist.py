@@ -260,6 +260,13 @@ def load_directory(directory: str | pathlib.Path) -> Checklist:
                     source=str(path),
                 )
             section = found
+    if section is not None and section.open is not None:
+        if section.open.procedure not in seen:
+            raise ConfigError(
+                f"{rules.SECTION}: open: procedure: no item named "
+                f"{section.open.procedure!r}",
+                source=section.source,
+            )
     return Checklist(items, section)
 
 
