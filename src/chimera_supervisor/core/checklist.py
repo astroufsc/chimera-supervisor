@@ -181,7 +181,14 @@ def parse_document(doc: object, source: str) -> list[ChecklistItem]:
 
     items = []
     for name, cfg in body.items():
-        items.append(parse_item(str(name), cfg, source))
+        try:
+            items.append(parse_item(str(name), cfg, source))
+        except ConfigError:
+            raise
+        except Exception as e:
+            # a value parser (a duration, a number) can raise a plain
+            # ValueError or TypeError; report it like every other bad value
+            raise ConfigError(f"item {name!r}: {e}", source=source) from e
     return items
 
 
@@ -191,15 +198,42 @@ def load_file(path: str | pathlib.Path) -> list[ChecklistItem]:
         doc = yaml.safe_load(path.read_text())
     except yaml.YAMLError as e:
         raise ConfigError(f"invalid YAML: {e}", source=str(path)) from e
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"cannot read the file: {e}", source=str(path)) from e
     return parse_document(doc, str(path))
 
 
-def load_directory(directory: str | pathlib.Path) -> list[ChecklistItem]:
-    """Load every ``*.yaml`` / ``*.yml`` in a directory; names must be unique.
+@dataclass
+class LoadedChecklist:
+    """What :func:`load_directory` loaded, file by file."""
 
-    A missing directory is a configuration error, not an empty checklist: it
-    used to glob to nothing and report the cheerful "checklist loaded: 0
-    item(s)", leaving the supervisor running all night doing nothing.
+    #: file path -> the items it contributes, in load order
+    files: dict[str, list[ChecklistItem]] = field(default_factory=dict)
+    #: file path -> why that file failed to load
+    errors: dict[str, ConfigError] = field(default_factory=dict)
+    #: the failed files whose previous items are still in :attr:`files`
+    kept: set[str] = field(default_factory=set)
+
+    @property
+    def items(self) -> list[ChecklistItem]:
+        return [item for items in self.files.values() for item in items]
+
+
+def load_directory(
+    directory: str | pathlib.Path,
+    previous: dict[str, list[ChecklistItem]] | None = None,
+) -> LoadedChecklist:
+    """Load every ``*.yaml`` / ``*.yml`` in a directory, each file on its own.
+
+    A file that fails to parse, or that repeats an item name of a file loaded
+    before it (in name order), is left out as a whole and reported in
+    :attr:`LoadedChecklist.errors`; the other files load.  When ``previous``
+    (the :attr:`LoadedChecklist.files` of an earlier load) has items for a
+    failed file, those items stay loaded instead, so a bad edit does not
+    remove the items that the file defined before.
+
+    A missing directory is a configuration error, not an empty checklist:
+    globbing it would load nothing and report success.
     """
     directory = pathlib.Path(directory).expanduser()
     if not directory.is_dir():
@@ -207,21 +241,39 @@ def load_directory(directory: str | pathlib.Path) -> list[ChecklistItem]:
             f"checklist directory {str(directory)!r} does not exist "
             "(nothing would be supervised)"
         )
-    items: list[ChecklistItem] = []
+    previous = previous or {}
+    loaded = LoadedChecklist()
     seen: dict[str, str] = {}
+
+    def check_unique(items: list[ChecklistItem], source: str) -> None:
+        for item in items:
+            if item.name in seen:
+                raise ConfigError(
+                    f"duplicate item {item.name!r} (already defined in {seen[item.name]})",
+                    source=source,
+                )
+
     paths = sorted(set(directory.glob("*.yaml")) | set(directory.glob("*.yml")))
     for path in paths:
         if path.name.startswith("."):
             continue
-        for item in load_file(path):
-            if item.name in seen:
-                raise ConfigError(
-                    f"duplicate item {item.name!r} (already defined in {seen[item.name]})",
-                    source=str(path),
-                )
-            seen[item.name] = str(path)
-            items.append(item)
-    return items
+        source = str(path)
+        try:
+            items = load_file(path)
+            check_unique(items, source)
+        except ConfigError as e:
+            loaded.errors[source] = e
+            items = previous.get(source)
+            if items is None:
+                continue
+            try:
+                check_unique(items, source)
+            except ConfigError:
+                continue
+            loaded.kept.add(source)
+        loaded.files[source] = items
+        seen.update((item.name, source) for item in items)
+    return loaded
 
 
 def dump_items(items: list[ChecklistItem]) -> str:

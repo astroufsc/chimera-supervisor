@@ -47,8 +47,12 @@ New system: the Supervisor `__config__` gets `checklist_dir` (default
 `~/.chimera/supervisor`). At `__start__` (and on `reload`, also exposed via
 Telegram `/reload` and the CLI), every `*.yaml` in that directory is parsed and
 validated. The files are the single source of truth; nothing about definitions
-is ever written anywhere else. Malformed files are reported and skipped as a
-whole (never half-loaded).
+is ever written anywhere else. Each file loads on its own and never
+half-loaded: a file that fails is broadcast and left out at start, and on
+reload its last good copy stays loaded. Every parse error, a plain
+`ValueError` from a value parser included, becomes a `ConfigError` with the
+file and item name. The Telegram bot starts last in `__start__`, so it never
+answers for a supervisor whose start failed.
 
 ### New format
 
