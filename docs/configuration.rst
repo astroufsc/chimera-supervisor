@@ -73,6 +73,10 @@ value that fails or does not answer in time is unknown, and the failure is
 logged once when it starts or changes. Commands keep ``proxy_timeout``
 (seconds, default 300). ``docs/DESIGN.md`` lists what is read.
 
+The ``dome`` and ``telescope`` conditions compare the values of this
+snapshot and call no instrument. A value that is unknown makes the
+condition unknown, with the reason of the failed read.
+
 Durations
 ---------
 

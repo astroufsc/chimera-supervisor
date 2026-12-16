@@ -278,6 +278,10 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 Each cycle starts with one read of the instruments, `core/snapshot.py`.
 The engine puts it on the context as `ctx.snapshot`, a `Snapshot`, and the
 conditions can compare its values instead of calling the instruments.
+The `dome` and `telescope` conditions read only the snapshot and make no
+calls. When the value they need is unknown, or there is no snapshot, they
+are unknown, with the reason in their message. The actions still send
+their commands through the command proxies.
 
 - The controller makes two proxies for each instrument: the command
   proxies (`ctx.domes`, …) with `proxy_timeout`, and the reader proxies

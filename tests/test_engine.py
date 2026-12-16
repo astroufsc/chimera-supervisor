@@ -247,6 +247,7 @@ def test_condition_crash_is_unknown_and_keeps_the_stored_status():
     engine, ctx = make_engine(CLOSE_ON_DEW)
     ctx.weather_stations[0].values.update(temperature=10.0, dew_point=8.0)
     ctx.domes.clear()  # the dome condition raises
+    ctx.readers["domes"] = []
     engine.run_cycle()  # must not raise
     assert ctx.flags.item_status("close_on_dew") is None
 
@@ -264,6 +265,7 @@ def test_a_raising_condition_gives_an_unknown_result():
     ctx.domes[0].is_slit_open = fail
     results = []
     engine.observer.check_complete = lambda item, cond, res: results.append(res)
+    engine.take_snapshot()
     assert engine.evaluate_item(engine.item("close_on_dew")) is None
     assert results[0].passed is None
     assert "TimeoutError" in results[0].message
@@ -348,6 +350,7 @@ def test_a_safety_item_counts_unknown_as_a_pass():
 def test_a_safety_item_fires_on_an_unresolved_role_and_alerts():
     engine, ctx = make_engine(SAFETY_CLOSE)
     ctx.domes.clear()
+    ctx.readers["domes"] = []
     engine.run_cycle()
     assert "closing" in ctx.notifier.messages
     assert any("no instrument resolved" in m for m in ctx.notifier.messages)
@@ -404,7 +407,7 @@ def test_an_unknown_result_is_logged_once_per_change(caplog):
         engine.run_cycle()
     unknown = [r for r in caplog.records if "result unknown" in r.getMessage()]
     assert len(unknown) == 1
-    assert "TimeoutError('no answer')" in unknown[0].getMessage()
+    assert "dome slit is unknown: TimeoutError: no answer" in unknown[0].getMessage()
     assert sum("known again" in r.getMessage() for r in caplog.records) == 1
 
 

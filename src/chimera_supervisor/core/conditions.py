@@ -10,7 +10,8 @@ Every condition is a small dataclass parsed from a mapping like::
       offset: -2h
 
 Conditions are pure: ``evaluate(ctx, memory)`` reads instruments through the
-:class:`~chimera_supervisor.core.context.Context` and returns a
+:class:`~chimera_supervisor.core.context.Context` (the dome and telescope
+conditions read only its snapshot, ``ctx.snapshot``) and returns a
 :class:`Result`; the only state they may keep between evaluations is the
 single timestamp held in the :class:`MemorySlot` the engine hands them
 (used by ``for:`` duration thresholds).
@@ -252,6 +253,17 @@ class TimeCondition(Condition):
 # --------------------------------------------------------------------------
 
 
+def _read(ctx: Context, role: str, key: str) -> tuple[Any, str | None]:
+    """The value ``key`` of the first instrument of ``role`` in the snapshot
+    of the cycle, as ``(value, None)``, or ``(None, reason)`` when it is
+    unknown.  Raises ``RoleUnavailableError`` when the role has no
+    instrument."""
+    if ctx.snapshot is None:
+        return None, "no snapshot of the instruments in this cycle"
+    reading = ctx.snapshot.require(role)[key]
+    return reading.value, reading.error
+
+
 @dataclass(frozen=True)
 class DomeCondition(Condition):
     """``slit: open|closed`` or ``flap: open|closed``."""
@@ -283,27 +295,27 @@ class DomeCondition(Condition):
         return {"condition": self.kind, self.part: self.state}
 
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
-        dome = ctx.require("domes")
-        is_open = dome.is_slit_open() if self.part == "slit" else dome.is_flap_open()
+        is_open, error = _read(ctx, "domes", f"{self.part}_open")
+        if error is not None:
+            return Result(None, f"dome {self.part} is unknown: {error}")
         passed = is_open if self.state == "open" else not is_open
         return Result(passed, f"dome {self.part} is {'open' if is_open else 'closed'}")
 
 
+#: telescope state -> (snapshot key, the value that passes)
 _TELESCOPE_STATES = {
-    "parked": lambda tel: tel.is_parked(),
-    "unparked": lambda tel: not tel.is_parked(),
-    "cover_open": lambda tel: tel.is_cover_open(),
-    "cover_closed": lambda tel: not tel.is_cover_open(),
-    "slewing": lambda tel: tel.is_slewing(),
-    "not_slewing": lambda tel: not tel.is_slewing(),
-    "tracking": lambda tel: tel.is_tracking(),
-    "not_tracking": lambda tel: not tel.is_tracking(),
+    "parked": ("parked", True),
+    "unparked": ("parked", False),
+    "cover_open": ("cover_open", True),
+    "cover_closed": ("cover_open", False),
+    "slewing": ("slewing", True),
+    "not_slewing": ("slewing", False),
+    "tracking": ("tracking", True),
+    "not_tracking": ("tracking", False),
 }
 
-
-def _m1_front_ring_delta(tel: Any) -> float:
-    sensors = dict((info[0], info[1]) for info in tel.get_sensors())
-    return sensors["TM1"] - sensors["FrontRing"]
+#: the sensors that the M1 states compare
+_M1_SENSORS = ("TM1", "FrontRing")
 
 
 @dataclass(frozen=True)
@@ -346,11 +358,22 @@ class TelescopeCondition(Condition):
         return {"condition": self.kind, "state": self.state}
 
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
-        tel = ctx.require("telescopes")
         if self.state in _TELESCOPE_STATES:
-            passed = bool(_TELESCOPE_STATES[self.state](tel))
+            key, wanted = _TELESCOPE_STATES[self.state]
+            value, error = _read(ctx, "telescopes", key)
+            if error is not None:
+                return Result(None, f"telescope {key} is unknown: {error}")
+            passed = value == wanted
             return Result(passed, f"telescope state check '{self.state}': {passed}")
-        delta = _m1_front_ring_delta(tel)
+        sensors, error = _read(ctx, "telescopes", "sensors")
+        if error is not None:
+            return Result(None, f"telescope sensors are unknown: {error}")
+        missing = [name for name in _M1_SENSORS if name not in sensors]
+        if missing:
+            return Result(None, f"telescope has no sensor {', '.join(missing)}")
+        delta = sensors["TM1"] - sensors["FrontRing"]
+        if math.isnan(delta):
+            return Result(None, "M1 - FrontRing temperature difference is NaN")
         if self.state == "m1_warmer_than_front_ring":
             passed = delta > 0
         else:

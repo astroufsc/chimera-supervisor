@@ -9,15 +9,37 @@ from chimera_supervisor.core.conditions import (
     TransientMemory,
     parse_condition,
 )
-from chimera_supervisor.core.exceptions import ConfigError
+from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.exceptions import ConfigError, RoleUnavailableError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
+from chimera_supervisor.core.snapshot import Reading, Snapshot
 
-from .fakes import FakeSite, make_context
+from .fakes import UT, FakeSite, make_context
 
 
 def evaluate(cfg, ctx, memory=None):
+    """Read the snapshot of the fakes, then evaluate one condition."""
+    Engine(ctx=ctx, store=ctx.flags).take_snapshot()
     condition = parse_condition(cfg, "test")
     return condition.evaluate(ctx, memory or TransientMemory())
+
+
+def evaluate_on(snapshot, cfg):
+    """Evaluate one condition on ``snapshot``, with no instrument to call."""
+    ctx = make_context(readers={})
+    ctx.telescopes, ctx.domes = [], []
+    ctx.snapshot = snapshot
+    return parse_condition(cfg, "test").evaluate(ctx, TransientMemory())
+
+
+def readings(**values):
+    """Readings at UT: a value, or an exception for an unknown one."""
+    return {
+        key: Reading(None, str(value), UT)
+        if isinstance(value, Exception)
+        else Reading(value, None, UT)
+        for key, value in values.items()
+    }
 
 
 # ----------------------------------------------------------------------
@@ -98,6 +120,68 @@ def test_telescope_m1_temperature():
     assert evaluate(
         {"condition": "telescope", "state": "m1_warmer_than_front_ring"}, ctx
     ).passed
+
+
+def test_dome_reads_the_snapshot_not_the_dome():
+    snapshot = Snapshot(time=UT, domes=(readings(slit_open=True, flap_open=False),))
+    assert evaluate_on(snapshot, {"condition": "dome", "slit": "open"}).passed
+    assert evaluate_on(snapshot, {"condition": "dome", "flap": "closed"}).passed
+
+
+def test_an_unknown_dome_reading_is_unknown():
+    reason = "no answer within 10 s"
+    snapshot = Snapshot(time=UT, domes=(readings(slit_open=TimeoutError(reason)),))
+    result = evaluate_on(snapshot, {"condition": "dome", "slit": "closed"})
+    assert result.passed is None
+    assert result.message == f"dome slit is unknown: {reason}"
+
+
+def test_no_snapshot_is_unknown():
+    ctx = make_context()
+    result = parse_condition({"condition": "dome", "slit": "open"}, "t").evaluate(
+        ctx, TransientMemory()
+    )
+    assert result.passed is None
+    assert "no snapshot" in result.message
+
+
+def test_a_role_without_instruments_raises():
+    with pytest.raises(RoleUnavailableError):
+        evaluate_on(Snapshot(time=UT), {"condition": "telescope", "state": "parked"})
+
+
+def test_telescope_reads_the_snapshot_not_the_telescope():
+    snapshot = Snapshot(
+        time=UT,
+        telescopes=(
+            readings(
+                parked=False,
+                tracking=True,
+                slewing=OSError("port closed"),
+                sensors={"TM1": 14.0, "FrontRing": 12.0},
+            ),
+        ),
+    )
+    assert evaluate_on(snapshot, {"condition": "telescope", "state": "tracking"}).passed
+    assert evaluate_on(snapshot, {"condition": "telescope", "state": "unparked"}).passed
+    result = evaluate_on(snapshot, {"condition": "telescope", "state": "not_slewing"})
+    assert result == (None, "telescope slewing is unknown: port closed")
+    assert evaluate_on(
+        snapshot, {"condition": "telescope", "state": "m1_warmer_than_front_ring"}
+    ).passed
+
+
+def test_m1_without_its_sensors_is_unknown():
+    m1 = {"condition": "telescope", "state": "m1_cooler_than_front_ring"}
+    snapshot = Snapshot(time=UT, telescopes=(readings(sensors={"TM1": 10.0}),))
+    assert evaluate_on(snapshot, m1) == (None, "telescope has no sensor FrontRing")
+    snapshot = Snapshot(
+        time=UT, telescopes=(readings(sensors=TimeoutError("no answer")),)
+    )
+    assert evaluate_on(snapshot, m1) == (
+        None,
+        "telescope sensors are unknown: no answer",
+    )
 
 
 def test_weather_station_health():
