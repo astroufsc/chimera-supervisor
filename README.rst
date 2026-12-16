@@ -8,8 +8,8 @@ operators through Telegram.
 
 This is version 2.0, a full refactor targeting chimera 0.2 / Python 3.13.
 It was rewritten from the Python-2 original; the checklist configuration
-format changed from numeric ``mode`` codes to a human-readable one (a
-converter is included, see *Migrating* below).
+format changed from numeric ``mode`` codes to a human-readable one (see
+*Migrating* below).
 
 The robotic-observation subsystem (RobObs) that used to live in this package
 was extracted to its own repository, chimera-robobs_. The supervisor can
@@ -96,7 +96,6 @@ Command line
 Offline (no running chimera needed)::
 
     chimera-supervisor validate <file-or-dir>...     # check configs
-    chimera-supervisor migrate <legacy.yaml> -o DIR  # convert old configs
     chimera-supervisor example                       # print an example
 
 Online::
@@ -108,11 +107,12 @@ Online::
 Migrating from 1.x
 ------------------
 
-1. Convert your checklist files: ``chimera-supervisor migrate old/*.yaml -o
-   ~/.chimera/supervisor`` (every numeric mode becomes words; the tool
-   refuses anything it cannot map). A complete real-world example — the
-   T80-South production set, converted and curated — lives in
-   ``docs/examples/t80s/``.
+1. Rewrite your checklist files in the new format: every numeric mode
+   becomes words. ``docs/DESIGN.md`` has a table of each 1.x check and
+   response and its new form, and ``docs/examples/t80s/`` has a complete
+   real-world example, the T80-South production set, converted and curated.
+   The supervisor reads only the new format; ``chimera-supervisor validate``
+   checks the result.
 2. Update the controller config keys: ``telegram-token`` →
    ``telegram_token``, ``telegram-broascast-ids`` →
    ``telegram_broadcast_ids`` (typo fixed), ``telegram-listen-ids`` →
@@ -130,9 +130,6 @@ Development
     uv sync
     uv run pytest
     uv run ruff check
-
-The test suite validates the converter against the full set of T80-South
-production configs (set ``T80S_SUPERVISOR_DIR`` to point at them).
 
 License
 -------

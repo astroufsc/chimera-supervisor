@@ -24,7 +24,6 @@ src/chimera_supervisor/
 │   ├── actions.py         # action catalog (one class per action, registry)
 │   ├── engine.py          # checklist engine: evaluate conditions, fire actions
 │   ├── checklist.py       # ChecklistItem dataclass + load/validate from YAML
-│   ├── legacy.py          # legacy (mode-number) format reader + converter
 │   ├── flags.py           # InstrumentOperationFlag & friends (stdlib enums)
 │   └── exceptions.py
 ├── persistence/
@@ -32,7 +31,7 @@ src/chimera_supervisor/
 ├── notification.py        # Notifier protocol + NullNotifier (tests, headless)
 ├── telegrambot.py         # TelegramNotifier: python-telegram-bot v21+, isolated
 └── cli/
-    └── supervisor.py      # chimera-supervisor: validate / migrate / control
+    └── supervisor.py      # chimera-supervisor: validate / control
 ```
 
 ## Configuration
@@ -145,15 +144,12 @@ Action catalog:
 Durations accept `"90s"`, `"30m"`, `"2h"`, `"1h30m"`, or bare numbers
 (hours for `offset:`/`for:`, seconds for `timeout:` — matching legacy units).
 
-### Legacy format & migration
+### Legacy format
 
-`core/legacy.py` reads the old `checklist:`-list format (types + modes) and
-converts each item into the new model — this is also how we prove equivalence.
-`chimera-supervisor migrate <in> [-o out]` rewrites old files to the new format.
-The test suite converts **all** T80-South production files and asserts each
-legacy check/response maps to the intended condition/action with identical
-parameters. The engine itself only knows the new model; legacy support is a
-pure front-end conversion.
+The supervisor reads only the new format. A file in the old `checklist:`-list
+format (types + modes) fails to load and fails `chimera-supervisor validate`
+with "'checklist' must be a mapping of item names". The package has no
+converter: rewrite old items with the two tables above.
 
 ### Controller `__config__` (renamed keys)
 
@@ -280,10 +276,8 @@ otherwise preserved; it needs on-sky validation before production use. See
 
 - `pytest`; no hardware, no network, no bus needed for the core: conditions
   and actions take plain proxies/values, so tests use lightweight fakes.
-- Config: every t80s production file parses (legacy), migrates, re-parses
-  (new), and the resulting item trees are semantically compared field by field.
-  Real files are read from `supervisor/` (untracked copy in this repo) or
-  `T80S_SUPERVISOR_DIR`; sanitized fixtures cover CI.
+- Config: checklist documents parse, dump and re-parse to the same items;
+  each condition and action rejects keys and values it does not know.
 - StateStore: full coverage including lock-key edge cases (the multi-key
   unlock rules).
 - Engine: status-change vs always, on_error modes, abort, persistence of
