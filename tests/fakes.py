@@ -233,6 +233,8 @@ def make_context(**overrides) -> Context:
             switches[location] = FakeSwitch()
         return switches[location]
 
+    # the fake site's ut() is a fixed instant, read like a simulated clock
+    overrides.setdefault("simulated_clock", True)
     ctx = Context(
         site=site,
         telescopes=[FakeTelescope()],

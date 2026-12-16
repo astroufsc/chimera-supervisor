@@ -54,6 +54,15 @@ Anywhere a duration is accepted: ``"90s"``, ``"30m"``, ``"2h"``,
 ``"1h30m"``, or a bare number — hours for ``offset:``/``for:``, seconds for
 ``timeout:`` (matching the units the legacy format used).
 
+Clock
+-----
+
+Conditions read "now" in UTC from the host clock. When the chimera ``Site``
+runs a simulated clock (``time_speedup`` other than 1, or ``time_start``
+set), they read it from the site's ``ut()`` over the bus instead. The
+supervisor reads those two settings, and the site's latitude, longitude and
+altitude, once, at its first control tick.
+
 Conditions
 ----------
 
@@ -65,6 +74,35 @@ Conditions
     # references: sunset, sunset_twilight_begin, sunset_twilight_end,
     #             sunrise, sunrise_twilight_begin, sunrise_twilight_end,
     #             "HH:MM" (UT)
+
+``sun`` — the altitude of the sun in degrees::
+
+    - condition: sun
+      below: -12               # or above:; from -90 to 90
+
+  The supervisor computes the sun itself, with ephem, from the site's
+  coordinates. The altitude is that of the sun's centre with refraction, as
+  the chimera ``Site`` computes it. When the supervisor could not read the
+  coordinates, ``sun`` and ``night`` never pass and the engine reports the
+  site as unavailable.
+
+``night`` — which half of the night under way::
+
+    - condition: night
+      half: evening            # or morning
+
+  The night's date changes at local mean noon: 12:00 UT minus
+  longitude/15 hours, whatever the time zone. The middle of the night is
+  half way between its sunset and the next sunrise (the sun's upper limb on
+  a 0 degree horizon, with ephem's standard refraction, as the chimera
+  ``Site`` computes them). ``evening`` holds from local noon to the middle
+  of the night, ``morning`` from the middle of the night to the next local
+  noon. With ``sun`` it tells dusk from dawn::
+
+    - condition: sun
+      above: -12
+    - condition: night
+      half: morning            # from morning twilight to local noon
 
 ``dome`` — slit/flap state::
 

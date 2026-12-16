@@ -27,6 +27,7 @@ from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.engine import Engine, Observer
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
+from chimera_supervisor.core.sun import SiteSun
 from chimera_supervisor.notification import NullNotifier
 from chimera_supervisor.persistence.state import StateStore
 
@@ -112,6 +113,9 @@ class Supervisor(ChimeraObject):
         # the cycle already holds it (same thread -> must be reentrant).
         self._cycle_lock = threading.RLock()
         self._worker: threading.Thread | None = None
+        # read from the site at the first control tick (see _read_site)
+        self._site_sun: SiteSun | None = None
+        self._simulated_clock = False
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -202,6 +206,7 @@ class Supervisor(ChimeraObject):
             self._connect_telescope_events()
             self._connect_scheduler_events()
             self._events_connected = True
+            self._read_site()
             # Rebuild the context HERE, for the same reason the events are
             # connected here: during __start__ the bus is not serving yet, so
             # get_proxy() fails and every role silently came up empty - a
@@ -350,9 +355,52 @@ class Supervisor(ChimeraObject):
                 missing.append(role)
         return missing
 
+    def _read_site(self) -> None:
+        """Read the site's coordinates and clock mode, once.
+
+        A site runs a simulated clock when its ``time_speedup`` is not 1 or
+        its ``time_start`` is set; the supervisor then takes "now" from the
+        site's ut(). The read happens on the first control tick because the
+        bus does not answer calls during ``__start__``.
+        """
+        site = (self._proxies("site") or [None])[0]
+        if site is None:
+            return
+        try:
+            sun = SiteSun(
+                latitude=float(site.latitude_in_degs()),
+                longitude=float(site.longitude_in_degs()),
+                elevation=float(site.altitude_in_m()),
+            )
+            simulated = float(site["time_speedup"]) != 1.0 or bool(
+                str(site["time_start"] or "").strip()
+            )
+        except Exception as e:
+            message = (
+                f"could not read the site's coordinates and clock: {e!r}. "
+                "sun and night conditions cannot pass until the supervisor restarts"
+            )
+            self.log.exception(message)
+            try:
+                self.notifier.broadcast(message)
+            except Exception:
+                self.log.exception("could not broadcast the site read failure")
+            return
+        self._site_sun = sun
+        self._simulated_clock = simulated
+        self.log.info(
+            "site at latitude %.4f, longitude %.4f, elevation %.0f m; clock: %s",
+            sun.latitude,
+            sun.longitude,
+            sun.elevation,
+            "simulated, from site.ut()" if simulated else "host",
+        )
+
     def _build_context(self) -> Context:
         return Context(
             site=(self._proxies("site") or [None])[0],
+            sun=self._site_sun,
+            simulated_clock=self._simulated_clock,
             telescopes=self._proxies("telescope"),
             domes=self._proxies("dome"),
             cameras=self._proxies("camera"),

@@ -246,6 +246,89 @@ class TimeCondition(Condition):
         )
 
 
+@dataclass(frozen=True)
+class SunCondition(Condition):
+    """``above:`` or ``below:`` a sun altitude in degrees, computed in the
+    supervisor from the site's coordinates (see core.sun)."""
+
+    kind: ClassVar[str] = "sun"
+
+    above: float | None = None
+    below: float | None = None
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "SunCondition":
+        label = "condition: sun"
+        check_keys(
+            cfg, kind=label, source=source, allowed={"condition", "above", "below"}
+        )
+        which = one_of(cfg, {"above", "below"}, kind=label, source=source)
+        limit = as_float(cfg[which], kind=label, key=which, source=source)
+        if not -90 <= limit <= 90:
+            raise ConfigError(
+                f"{label}: {which}: an altitude in degrees from -90 to 90, got {limit:g}",
+                source=source,
+            )
+        return cls(**{which: limit})
+
+    def to_config(self) -> dict:
+        if self.above is not None:
+            return {"condition": self.kind, "above": self.above}
+        return {"condition": self.kind, "below": self.below}
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        altitude = ctx.require_sun().altitude(ctx.utcnow())
+        if self.above is not None:
+            which, limit, passed = "above", self.above, altitude > self.above
+        else:
+            which, limit, passed = "below", self.below, altitude < self.below
+        state = which if passed else f"not {which}"
+        return Result(passed, f"sun altitude {altitude:.1f} deg is {state} {limit:g}")
+
+
+@dataclass(frozen=True)
+class NightCondition(Condition):
+    """``half: evening`` or ``half: morning`` of the night under way.
+
+    The night's date changes at local mean noon. The evening runs from that
+    noon to the middle of the night, half way between its sunset and the
+    next sunrise; the morning runs from there to the next local noon.
+    """
+
+    kind: ClassVar[str] = "night"
+
+    half: str  # "evening" | "morning"
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "NightCondition":
+        label = "condition: night"
+        check_keys(
+            cfg,
+            kind=label,
+            source=source,
+            allowed={"condition", "half"},
+            required={"half"},
+        )
+        half = as_choice(
+            cfg["half"], {"evening", "morning"}, kind=label, key="half", source=source
+        )
+        return cls(half=half)
+
+    def to_config(self) -> dict:
+        return {"condition": self.kind, "half": self.half}
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        now = ctx.utcnow()
+        night = ctx.require_sun().night(now)
+        half = "evening" if now < night.midpoint else "morning"
+        return Result(
+            half == self.half,
+            f"the {half} of the night from sunset {night.sunset:%Y-%m-%d %H:%M} "
+            f"to sunrise {night.sunrise:%Y-%m-%d %H:%M} UT, middle at "
+            f"{night.midpoint:%H:%M} UT; now {now:%Y-%m-%d %H:%M} UT",
+        )
+
+
 # --------------------------------------------------------------------------
 # dome / telescope / weather station health
 # --------------------------------------------------------------------------
@@ -377,10 +460,11 @@ def _is_fresh(ws: Any, ctx: Context) -> bool:
     last = _last_measurement(ws)
     if last is None:
         return False
-    # the SITE clock, like every other time comparison in this module: with
-    # the host clock, a simulated or offset site reads every station
-    # permanently stale, and the fail-safe branches then hold the dome shut
-    # all night (bare thresholds -> True, `for:` thresholds -> False).
+    # ctx.utcnow(), like every other time comparison in this module: it is
+    # the site clock under a simulated site, whose stations stamp that clock.
+    # The host clock would read every such station permanently stale, and
+    # the fail-safe branches would then hold the dome shut all night (bare
+    # thresholds -> True, `for:` thresholds -> False).
     now = ctx.utcnow()
     return now - last < ctx.max_weather_age
 

@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from chimera_supervisor.core.exceptions import RoleUnavailableError
 from chimera_supervisor.core.flags import InstrumentOperationFlag
+from chimera_supervisor.core.sun import SiteSun
 
 
 class FlagBoard(Protocol):
@@ -76,6 +77,14 @@ class Context:
         default_factory=lambda: logging.getLogger("chimera_supervisor.checklist")
     )
 
+    #: the sun at the site, from the site's coordinates; None until the
+    #: controller has read them
+    sun: SiteSun | None = None
+
+    #: True when the site runs a simulated clock: "now" is then the site's
+    #: ut(), asked over the bus. Otherwise "now" is the host clock.
+    simulated_clock: bool = False
+
     #: measurements older than this are considered stale
     max_weather_age: datetime.timedelta = datetime.timedelta(minutes=10)
 
@@ -104,10 +113,19 @@ class Context:
             )
         return instances[0]
 
+    def require_sun(self) -> SiteSun:
+        """The sun at the site, or raise ``RoleUnavailableError``."""
+        if self.sun is None:
+            raise RoleUnavailableError(
+                "the site's coordinates are unknown: the supervisor could not "
+                "read them from the site at startup"
+            )
+        return self.sun
+
     def utcnow(self) -> datetime.datetime:
-        """Naive-UTC 'now', taken from the site when available so that
-        simulated sites work."""
-        if self.site is not None:
+        """Naive-UTC 'now': the site's clock when it is simulated, else the
+        host clock."""
+        if self.simulated_clock:
             return naive_utc(self.site.ut())
         return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
 
