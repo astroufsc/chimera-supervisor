@@ -15,6 +15,7 @@ thread so the rest of the supervisor stays synchronous.
 
 import asyncio
 import contextlib
+import dataclasses
 import datetime
 import ipaddress
 import logging
@@ -35,6 +36,19 @@ _COMMANDS = ("list", "run", "info", "lock", "unlock", "reload", "help")
 
 #: bound on queued operator broadcasts (drop-oldest beyond this)
 _OUTBOX_SIZE = 200
+
+#: seconds before the first restart of a bot that failed; each further
+#: failure in a row doubles it, up to the maximum
+_RESTART_DELAY = 5.0
+_MAX_RESTART_DELAY = 300.0
+
+
+@dataclasses.dataclass(frozen=True)
+class _Outgoing:
+    """A queued broadcast: a text, or a photo with the text as its caption."""
+
+    text: str
+    photo: str | None = None
 
 
 class TelegramNotifier:
@@ -79,8 +93,10 @@ class TelegramNotifier:
         )
         # broadcasts are queued and delivered off the engine thread, so a
         # slow or unreachable Telegram can never hold up the safety loop
-        self._outbox: queue.Queue[str] = queue.Queue(maxsize=_OUTBOX_SIZE)
+        self._outbox: queue.Queue[_Outgoing] = queue.Queue(maxsize=_OUTBOX_SIZE)
         self._stopping = threading.Event()
+        # set while the bot runs; the outbox waits for it
+        self._running = threading.Event()
         self._sender = threading.Thread(
             target=self._drain_outbox, name="telegram-outbox", daemon=True
         )
@@ -94,12 +110,48 @@ class TelegramNotifier:
         self._sender.start()
 
     def _run_loop(self) -> None:
+        """Run the bot until :meth:`stop`; restart it after a failure.
+
+        A failed start (Telegram does not answer) or a crash tears the bot
+        down and starts it again after a delay that doubles with each
+        failure in a row.  Only the first failure of a row is logged as an
+        error, so an outage does not flood the log.
+        """
         asyncio.set_event_loop(self._loop)
-        try:
-            self._loop.run_until_complete(self._startup())
-            self._loop.run_forever()
-        except Exception:
-            self.log.exception("telegram bot loop crashed")
+        delay = _RESTART_DELAY
+        failures = 0
+        while not self._stopping.is_set():
+            try:
+                self._loop.run_until_complete(self._startup())
+                if failures:
+                    self.log.info(
+                        "telegram bot started after %d failed attempt(s)", failures
+                    )
+                failures, delay = 0, _RESTART_DELAY
+                self._running.set()
+                self._loop.run_forever()  # until stop() stops the loop
+            except Exception:
+                if not self._stopping.is_set():
+                    failures += 1
+                    if failures == 1:
+                        self.log.exception(
+                            "telegram bot failed; restarting it in %.0f s "
+                            "(logged once until it runs again)",
+                            delay,
+                        )
+                    else:
+                        self.log.debug(
+                            "telegram bot failed again (%d in a row)",
+                            failures,
+                            exc_info=True,
+                        )
+            finally:
+                self._running.clear()
+            with contextlib.suppress(Exception):
+                self._loop.run_until_complete(self._teardown())
+            if failures:
+                self._stopping.wait(delay)
+                delay = min(2 * delay, _MAX_RESTART_DELAY)
 
     async def _startup(self) -> None:
         await self._app.initialize()
@@ -111,22 +163,21 @@ class TelegramNotifier:
             self._listen_ids,
         )
 
+    async def _teardown(self) -> None:
+        """Stop and shut down the bot, also after a partial start, so that
+        the next start begins clean."""
+        for step in (self._app.updater.stop, self._app.stop, self._app.shutdown):
+            with contextlib.suppress(Exception):
+                await step()
+
     def stop(self) -> None:
         self._stopping.set()
         if self._sender.is_alive():
             self._sender.join(timeout=5)
         if not self._thread.is_alive():
             return
-
-        async def _shutdown():
-            try:
-                await self._app.updater.stop()
-                await self._app.stop()
-                await self._app.shutdown()
-            finally:
-                self._loop.stop()
-
-        asyncio.run_coroutine_threadsafe(_shutdown(), self._loop)
+        # the bot thread tears the bot down once its loop stops
+        self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=10)
 
     def _submit(self, coroutine, timeout: float = 30.0):
@@ -148,34 +199,48 @@ class TelegramNotifier:
         for minutes, during exactly the weather that triggered the close.
         ``ask()`` genuinely needs an answer and keeps its own blocking path.
         """
+        self._enqueue(_Outgoing(str(message)))
+
+    def broadcast_photo(self, url: str, message: str = "") -> None:
+        """Queue a photo (a URL or a local path) with ``message`` as its
+        caption, and return immediately, like :meth:`broadcast`.  The photo
+        is read when it is sent."""
+        self._enqueue(_Outgoing(str(message), photo=str(url)))
+
+    def _enqueue(self, outgoing: _Outgoing) -> None:
         try:
-            self._outbox.put_nowait(str(message))
+            self._outbox.put_nowait(outgoing)
         except queue.Full:
             # drop the OLDEST: during an outage the newest state of the
             # observatory is the one worth delivering
             with contextlib.suppress(queue.Empty):
                 dropped = self._outbox.get_nowait()
-                self.log.warning("telegram outbox full; dropped %r", dropped[:80])
+                self.log.warning("telegram outbox full; dropped %r", dropped.text[:80])
             with contextlib.suppress(queue.Full):
-                self._outbox.put_nowait(str(message))
+                self._outbox.put_nowait(outgoing)
 
     def _drain_outbox(self) -> None:
-        """Deliver queued broadcasts; runs on the bot thread, never the
-        engine's."""
+        """Deliver queued broadcasts; runs on its own thread, never the
+        engine's.  While the bot is down the broadcasts wait in the queue."""
         while not self._stopping.is_set():
+            if not self._running.wait(timeout=1.0):
+                continue
             try:
-                message = self._outbox.get(timeout=1.0)
+                outgoing = self._outbox.get(timeout=1.0)
             except queue.Empty:
+                continue
+            if outgoing.photo is not None:
+                self._send_photo(outgoing.photo, outgoing.text)
                 continue
             for chat_id in self._broadcast_ids:
                 try:
                     self._submit(
-                        self._app.bot.send_message(chat_id=chat_id, text=message)
+                        self._app.bot.send_message(chat_id=chat_id, text=outgoing.text)
                     )
                 except Exception:
                     self.log.exception("could not broadcast to %s", chat_id)
 
-    def broadcast_photo(self, url: str, message: str = "") -> None:
+    def _send_photo(self, url: str, message: str) -> None:
         # observatory cameras live on the local network, so fetch the image
         # here and upload the bytes (Telegram's servers can't reach the URL).
         try:
@@ -255,7 +320,7 @@ class TelegramNotifier:
     def ask(self, question: str, timeout: datetime.timedelta) -> str:
         """Ask the listeners a yes/no question with inline buttons; the first
         answer from an authorized chat wins.  Times out to "no"."""
-        if not self._listen_ids or not self._thread.is_alive():
+        if not self._listen_ids or not self._running.is_set():
             return "no"
 
         pending = _PendingQuestion(question)

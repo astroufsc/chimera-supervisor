@@ -191,6 +191,9 @@ Actions
       question: Everything looks fine?
       timeout: 120s
 
+``notify`` and ``send_photo`` never wait for Telegram: they queue the message
+and the checklist goes on. The photo is read when the queue sends it.
+
 ``run_script``::
 
     - action: run_script
