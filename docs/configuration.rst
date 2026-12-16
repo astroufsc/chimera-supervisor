@@ -66,6 +66,23 @@ Conditions
     #             sunrise, sunrise_twilight_begin, sunrise_twilight_end,
     #             "HH:MM" (UT)
 
+  Every reference is an event of the night under way. The night's date
+  changes at local mean noon: 12:00 UT minus longitude/15 hours, with the
+  longitude of the ``Site`` in degrees, east positive. From one local noon to
+  the next, ``sunset`` and the evening twilights are the events of the night
+  that starts at the first noon, and ``sunrise`` and the morning twilights
+  are the events that end that night. A clock time is the one instant with
+  that UT time between the two noons. So before local noon every reference is
+  last night's, and from local noon tonight's: ``after: sunset`` holds from
+  sunset to the next local noon, and ``after: sunrise`` from sunrise to local
+  noon. An item for the evening only needs its own bound in the same night::
+
+    - condition: time
+      after: sunset
+      offset: -1h
+    - condition: time
+      before: sunrise
+
 ``dome`` — slit/flap state::
 
     - condition: dome

@@ -22,6 +22,11 @@ class FakeSite:
     def ut(self):
         return self._ut
 
+    def longitude_in_degs(self):
+        # local mean noon at 15:00 UT: the events above are those of the
+        # night under way at the default ut
+        return -45.0
+
     def sunset(self, date=None):
         return self.sunset_time
 

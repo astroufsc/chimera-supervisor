@@ -7,12 +7,14 @@ import pytest
 
 from chimera_supervisor.core.conditions import (
     TransientMemory,
+    local_noon,
     parse_condition,
 )
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 
-from .fakes import FakeSite, make_context
+from .day import EphemSite, SiteSpec
+from .fakes import make_context
 
 
 def evaluate(cfg, ctx, memory=None):
@@ -356,115 +358,123 @@ def test_unknown_key_rejected():
         parse_condition({"condition": "dome", "slit": "open", "mode": 1}, "test")
 
 
-class _NightSite(FakeSite):
-    """00:20 UT, mid-night: the next sunset is 20 h away."""
+# ----------------------------------------------------------------------
+# time: the night under way
+# ----------------------------------------------------------------------
 
-    def __init__(self):
-        super().__init__(ut=datetime.datetime(2026, 7, 22, 0, 20))
-        self.sunset_time = datetime.datetime(2026, 7, 22, 20, 27)
-        self.sunrise_time = datetime.datetime(2026, 7, 22, 9, 39)
+#: a southern site, local mean noon at 16:43:13 UT
+SOUTH = SiteSpec(latitude=-30.1675, longitude=-70.8047, altitude=2187, stations=1)
 
-
-class _AfternoonSite(FakeSite):
-    """18:00 UT: the next sunrise is >12 h away, sunset is soon."""
-
-    def __init__(self):
-        super().__init__(ut=datetime.datetime(2026, 7, 21, 18, 0))
-        self.sunset_time = datetime.datetime(2026, 7, 21, 20, 27)
-        self.sunrise_time = datetime.datetime(2026, 7, 22, 9, 39)
-
-
-def test_evening_reference_survives_utc_midnight():
-    """`after: sunset` must stay true for the night already under way.
-
-    site.sunset() returns the NEXT sunset, so once the UTC date rolls over
-    it jumps to tomorrow evening and the condition goes false. Seen live on
-    2026-07-22: open_dome_at_sunset stopped firing at midnight, so a night
-    interrupted after that could not be resumed and the dome stayed shut.
-    """
-    ctx = make_context(site=_NightSite())
-    for reference in ("sunset", "sunset_twilight_begin", "sunset_twilight_end"):
-        result = evaluate({"condition": "time", "after": reference}, ctx)
-        assert result.passed, f"{reference}: {result.message}"
+#: (sunset, sunrise) of the night that starts on each solstice, from ephem
+NIGHTS = {
+    "june": (
+        datetime.datetime(2026, 6, 21, 21, 51, 19),
+        datetime.datetime(2026, 6, 22, 11, 39, 2),
+    ),
+    "december": (
+        datetime.datetime(2026, 12, 21, 23, 44, 33),
+        datetime.datetime(2026, 12, 22, 9, 38, 42),
+    ),
+}
+MINUTE = datetime.timedelta(minutes=1)
 
 
-class _MorningAfterSite(FakeSite):
-    """09:47 UT in December at T80S: sunrise was 09:35, sunset is 23:40."""
-
-    def __init__(self):
-        super().__init__(ut=datetime.datetime(2026, 12, 14, 9, 47))
-        self.sunset_time = datetime.datetime(2026, 12, 14, 23, 40)
-        self.sunrise_time = datetime.datetime(2026, 12, 14, 9, 35)
+def at_south(now, cfg):
+    return evaluate(cfg, make_context(site=EphemSite(SOUTH, now)))
 
 
-def test_evening_reference_is_not_rolled_back_after_sunrise():
-    """After sunrise, `after: sunset` means tonight's sunset."""
-    ctx = make_context(site=_MorningAfterSite())
-    for reference in ("sunset", "sunset_twilight_begin", "sunset_twilight_end"):
-        result = evaluate({"condition": "time", "after": reference}, ctx)
-        assert not result.passed, f"{reference}: {result.message}"
-    result = evaluate({"condition": "time", "after": "sunset", "offset": "-2h15m"}, ctx)
-    assert not result.passed, result.message
+def check(now, expected):
+    """``expected`` maps "after sunset" and the like to the result at
+    ``now``."""
+    for text, passed in expected.items():
+        when, reference = text.split()
+        result = at_south(now, {"condition": "time", when: reference})
+        assert result.passed is passed, f"{text}: {result.message}"
 
 
-def test_evening_before_condition_is_false_after_sunrise():
-    """After sunrise, `before:` an evening event is false until 12 h before it."""
-    ctx = make_context(site=_MorningAfterSite())
-    for reference in ("sunset", "sunset_twilight_begin", "sunset_twilight_end"):
-        result = evaluate({"condition": "time", "before": reference}, ctx)
-        assert not result.passed, f"{reference}: {result.message}"
-    cool_m1 = {"condition": "time", "before": "sunset_twilight_end", "offset": "-30m"}
-    assert not evaluate(cool_m1, ctx).passed
-
-    # within 12 h of tonight's twilight end (00:40): true
-    afternoon = _MorningAfterSite()
-    afternoon._ut = datetime.datetime(2026, 12, 14, 14, 0)
-    result = evaluate(cool_m1, make_context(site=afternoon))
-    assert result.passed, result.message
-
-
-def test_morning_reference_is_not_rolled_back():
-    """The correction must not touch sunrise: in the afternoon the next
-    sunrise is >12 h away, and rolling it back would make `after: sunrise`
-    true and lock the dome in daylight."""
-    ctx = make_context(site=_AfternoonSite())
-    result = evaluate({"condition": "time", "after": "sunrise"}, ctx)
-    assert not result.passed, result.message
-
-
-class _EveningSite(FakeSite):
-    """22:20 UT, night just started: the site resolves sunrise from today's
-    midnight, i.e. THIS MORNING's - 13 h stale."""
-
-    def __init__(self):
-        super().__init__(ut=datetime.datetime(2026, 7, 23, 22, 20))
-        self.sunset_time = datetime.datetime(2026, 7, 23, 20, 38)
-        self.sunrise_time = datetime.datetime(2026, 7, 23, 9, 39)
-
-
-def test_morning_reference_rolls_forward_in_the_evening():
-    """`before: sunrise_twilight_begin` must be true for the night under
-    way: the reference resolves to this MORNING's sunrise all evening, so
-    start_robobs could never fire after dusk (2026-07-23 - the whole night
-    needed manual starts)."""
-    ctx = make_context(site=_EveningSite())
-    for reference in ("sunrise", "sunrise_twilight_begin"):
-        result = evaluate({"condition": "time", "before": reference}, ctx)
-        assert result.passed, f"{reference}: {result.message}"
-    # and the mirror stop-item guard: "after this morning's sunrise + 1h"
-    # must NOT be true anymore once the reference rolls to tomorrow
-    result = evaluate(
-        {"condition": "time", "after": "sunrise_twilight_begin", "offset": "1h"}, ctx
+def test_local_noon_comes_from_the_longitude():
+    noon = datetime.datetime(2026, 6, 21, 16, 43, 13, 128000)
+    day = datetime.timedelta(days=1)
+    assert local_noon(noon - MINUTE, SOUTH.longitude) == noon - day
+    assert local_noon(noon, SOUTH.longitude) == noon
+    assert local_noon(noon + MINUTE, SOUTH.longitude) == noon
+    # east of Greenwich local noon comes before 12:00 UT
+    assert local_noon(datetime.datetime(2026, 6, 21, 3), 150.0) == (
+        datetime.datetime(2026, 6, 21, 2)
     )
-    assert not result.passed, result.message
 
 
-def test_morning_reference_stays_latched_through_the_afternoon():
-    """Within 12 h of this morning's event the reference must NOT roll:
-    lock_dome_on_sunrise stays latched through the day."""
-    ctx = make_context(
-        site=FakeSite(ut=datetime.datetime(2026, 7, 23, 15, 0))
+@pytest.mark.parametrize("night", NIGHTS)
+def test_the_night_under_way_changes_at_local_noon(night):
+    """Until local noon every reference is last night's event, and from
+    local noon tonight's."""
+    _, sunrise = NIGHTS[night]
+    noon = datetime.datetime.combine(sunrise.date(), datetime.time(16, 43, 13))
+    last_night = {
+        "after sunset": True,
+        "after sunset_twilight_end": True,
+        "before sunrise_twilight_begin": False,
+        "after sunrise": True,
+        "before sunrise": False,
+    }
+    check(noon - MINUTE, last_night)
+    check(noon + MINUTE, {text: not passed for text, passed in last_night.items()})
+
+
+@pytest.mark.parametrize("night", NIGHTS)
+def test_sunset_of_the_night_under_way(night):
+    sunset, _ = NIGHTS[night]
+    check(
+        sunset - MINUTE,
+        {"after sunset": False, "before sunset": True, "before sunrise": True},
     )
-    ctx.site.sunrise_time = datetime.datetime(2026, 7, 23, 9, 39)
-    result = evaluate({"condition": "time", "after": "sunrise"}, ctx)
-    assert result.passed, result.message
+    check(
+        sunset + MINUTE,
+        {"after sunset": True, "before sunset": False, "before sunrise": True},
+    )
+
+
+@pytest.mark.parametrize("night", NIGHTS)
+def test_sunrise_of_the_night_under_way(night):
+    """After sunrise, sunset is still the sunset of the night that ends."""
+    _, sunrise = NIGHTS[night]
+    check(
+        sunrise - MINUTE,
+        {"before sunrise": True, "after sunrise": False, "after sunset": True},
+    )
+    check(
+        sunrise + MINUTE,
+        {
+            "before sunrise": False,
+            "after sunrise": True,
+            "after sunset": True,
+            "before sunset": False,
+            "before sunset_twilight_end": False,
+        },
+    )
+
+
+@pytest.mark.parametrize("night", NIGHTS)
+def test_offsets_apply_to_the_events_of_the_night_under_way(night):
+    sunset, sunrise = NIGHTS[night]
+    evening = {"condition": "time", "after": "sunset", "offset": "-2h15m"}
+    assert not at_south(sunset - datetime.timedelta(minutes=136), evening).passed
+    assert at_south(sunset - datetime.timedelta(minutes=134), evening).passed
+    assert at_south(sunrise + datetime.timedelta(minutes=7), evening).passed
+
+    morning = {"condition": "time", "after": "sunrise", "offset": "6m"}
+    assert not at_south(sunset, morning).passed
+    assert not at_south(sunrise + datetime.timedelta(minutes=5), morning).passed
+    assert at_south(sunrise + datetime.timedelta(minutes=7), morning).passed
+
+
+def test_a_clock_time_is_the_one_in_the_night_under_way():
+    evening = datetime.datetime(2026, 12, 21, 23, 0)
+    assert not at_south(evening, {"condition": "time", "after": "08:30"}).passed
+    assert at_south(evening, {"condition": "time", "before": "12:00"}).passed
+    morning = datetime.datetime(2026, 12, 22, 9, 0)
+    assert at_south(morning, {"condition": "time", "after": "08:30"}).passed
+    # 12:00 UT comes before local noon, so it belongs to the night that ends
+    noon = datetime.datetime(2026, 12, 22, 16, 43, 13)
+    assert at_south(noon - MINUTE, {"condition": "time", "after": "12:00"}).passed
+    assert not at_south(noon + MINUTE, {"condition": "time", "after": "12:00"}).passed

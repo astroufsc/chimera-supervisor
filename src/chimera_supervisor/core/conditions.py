@@ -138,11 +138,28 @@ _TIME_REFERENCES = {
 _HHMM = re.compile(r"^(?P<h>\d{1,2}):(?P<m>\d{2})$")
 
 
+def local_noon(when: datetime.datetime, longitude: float) -> datetime.datetime:
+    """The last local mean noon at or before ``when`` (naive UTC).
+
+    Local mean noon is 12:00 UT minus longitude/15 hours, with the longitude
+    in degrees, east positive. It comes from the longitude, not from a time
+    zone, so summer time cannot move it.
+    """
+    midnight = datetime.datetime.combine(when.date(), datetime.time())
+    noon = midnight + datetime.timedelta(hours=12 - longitude / 15)
+    if noon > when:
+        noon -= datetime.timedelta(days=1)
+    return noon
+
+
 @dataclass(frozen=True)
 class TimeCondition(Condition):
     """True when now is before/after a solar event (or fixed UT time) plus an
     offset, e.g. ``after: sunset, offset: -2h`` = "within two hours of sunset
-    or later"."""
+    or later".
+
+    Every reference is an event of the night under way, which runs from one
+    local mean noon to the next (see ``_reference_time``)."""
 
     kind: ClassVar[str] = "time"
 
@@ -182,54 +199,32 @@ class TimeCondition(Condition):
             out["offset"] = format_duration(self.offset)
         return out
 
-    def _reference_time(self, ctx: Context) -> datetime.datetime:
+    def _reference_time(
+        self, ctx: Context, now: datetime.datetime
+    ) -> datetime.datetime:
+        """The reference of the night under way, in naive UTC.
+
+        The night under way starts at the last local mean noon. Each solar
+        reference is the first such event after that noon: the evening
+        events of the night that follows it, and the morning events that
+        end that night. A clock time is the one instant with that UT time
+        in the 24 h from that noon.
+        """
         site = ctx.site
-        now = ctx.utcnow()
+        noon = local_noon(now, site.longitude_in_degs())
         match = _HHMM.match(self.reference)
         if match:
-            return now.replace(
+            clock = noon.replace(
                 hour=int(match["h"]), minute=int(match["m"]), second=0, microsecond=0
             )
-        if self.reference == "sunset_twilight_end":
-            # computed from the sunset instant, as the legacy TimeHandler did
-            sunset = naive_utc(site.sunset(now.date()))
-            reference = naive_utc(site.sunset_twilight_end(sunset))
-        else:
-            reference = naive_utc(getattr(site, self.reference)(now.date()))
-
-        # The site returns the NEXT occurrence of the event, so once the UTC
-        # date rolls over an EVENING reference jumps to tomorrow's - and a
-        # condition like `after: sunset` can never be true again for the
-        # night already under way. Seen 2026-07-22: open_dome_at_sunset went
-        # false at midnight, so a night interrupted after that could not be
-        # resumed and the dome stayed shut. Morning references are exempt:
-        # during the night the coming sunrise is genuinely ahead of us, and
-        # rolling one back would fire lock_dome_on_sunrise in the afternoon.
-        # After sunrise an evening condition is false until 12 h before its
-        # event, as in legacy's TimeHandler: `after:` keeps the coming event,
-        # `before:` the rolled-back one, which has passed.
-        if (
-            self.reference.startswith("sunset")
-            and reference - now > datetime.timedelta(hours=12)
-            and (self.when == "before" or now < naive_utc(site.sunrise(now.date())))
-        ):
-            reference -= datetime.timedelta(days=1)
-        # The mirror wrap: MORNING references resolve from today's midnight,
-        # so for the whole evening the "coming" sunrise is this MORNING's -
-        # 14 h stale - and `before: sunrise_twilight_begin` is false for the
-        # night just starting (2026-07-23: start_robobs could never fire
-        # after dusk). Once this morning's event is >12 h behind, the night
-        # under way runs toward tomorrow's: roll it forward. The afternoon
-        # (<12 h) keeps today's, so lock_dome_on_sunrise stays latched.
-        if self.reference.startswith(
-            "sunrise"
-        ) and now - reference > datetime.timedelta(hours=12):
-            reference += datetime.timedelta(days=1)
-        return reference
+            if clock < noon:
+                clock += datetime.timedelta(days=1)
+            return clock
+        return naive_utc(getattr(site, self.reference)(noon))
 
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
         now = ctx.utcnow()
-        reference = self._reference_time(ctx) + self.offset
+        reference = self._reference_time(ctx, now) + self.offset
         if self.when == "after":
             passed = now > reference
         else:

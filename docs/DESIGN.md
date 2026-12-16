@@ -145,6 +145,17 @@ Action catalog:
 Durations accept `"90s"`, `"30m"`, `"2h"`, `"1h30m"`, or bare numbers
 (hours for `offset:`/`for:`, seconds for `timeout:` — matching legacy units).
 
+A `time` reference is an event of the night under way. The night's date
+changes at local mean noon, 12:00 UT minus longitude/15 hours, with the
+longitude from the core `Site`. From one local noon to the next, `sunset` and
+the evening twilights are the events of the night that starts at the first
+noon, `sunrise` and the morning twilights are the events that end it, and
+`"HH:MM"` is the one instant with that UT time between the two noons. The site
+gives the next event after a time, so the condition asks it for the event
+after the last local noon. Before local noon every reference is last night's,
+so `after: sunset` holds until local noon. An item for the evening only
+carries its own bound in the same night, such as `before: sunrise`.
+
 ### Legacy format & migration
 
 `core/legacy.py` reads the old `checklist:`-list format (types + modes) and

@@ -104,6 +104,9 @@ class EphemSite:
     def ut(self) -> datetime.datetime:
         return self.now
 
+    def longitude_in_degs(self) -> float:
+        return self.spec.longitude
+
     def _observer(self, date) -> ephem.Observer:
         observer = ephem.Observer()
         observer.lat = str(self.spec.latitude)

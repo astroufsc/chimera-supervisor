@@ -5,23 +5,22 @@
 # sunrise_twilight_begin  06-22 08:20 UT  06-22 05:20 local
 # sunrise_twilight_end    06-22 08:48 UT  06-22 05:48 local
 # sunrise                 06-22 09:41 UT  06-22 06:41 local
-06-21 15:00 UT  06-21 12:00 local  sun  +44.0  lock_dome_on_sunrise
+06-21 15:00 UT  06-21 12:00 local  sun  +44.0  disk_space_check
+06-21 15:00 UT  06-21 12:00 local  sun  +44.0  open_dome_at_sunset
 06-21 15:00 UT  06-21 12:00 local  sun  +44.0  opop_refresh
-06-21 15:00 UT  06-21 12:00 local  sun  +44.0  make_queue
 06-21 15:00 UT  06-21 12:00 local  sun  +44.0  ssa_refresh
 06-21 15:00 UT  06-21 12:00 local  sun  +44.0  weather_station_ok
 06-21 15:00 UT  06-21 12:00 local  sun  +44.0  aag_station_ok
-06-21 15:30 UT  06-21 12:30 local  sun  +43.6  park_telescope_after_flats
+06-21 15:00 UT  06-21 12:00 local  sun  +44.0  gps_time_check
+06-21 15:00 UT  06-21 12:00 local  sun  +44.0  tonight_queue_check
 06-21 17:27 UT  06-21 14:27 local  sun  +32.4  test_lamp_on_evening
 06-21 17:33 UT  06-21 14:33 local  sun  +31.5  test_lamp_off_evening
 06-21 19:27 UT  06-21 16:27 local  sun  +11.4  disk_space_check
-06-21 19:27 UT  06-21 16:27 local  sun  +11.4  unlock_dome_on_sunset
-06-21 19:27 UT  06-21 16:27 local  sun  +11.4  open_dome_at_sunset
 06-21 19:27 UT  06-21 16:27 local  sun  +11.4  gps_time_check
 06-21 19:27 UT  06-21 16:27 local  sun  +11.4  tonight_queue_check
 06-21 22:27 UT  06-21 19:27 local  sun  -26.9  qc_pass_early
 06-21 23:49 UT  06-21 20:49 local  sun  -45.3  night_progress_early
-06-22 01:28 UT  06-21 22:28 local  sun  -67.9  qc_pass_middle
+06-22 01:27 UT  06-21 22:27 local  sun  -67.6  qc_pass_middle
 06-22 02:49 UT  06-21 23:49 local  sun  -86.4  night_progress_mid
 06-22 05:49 UT  06-22 02:49 local  sun  -52.2  night_progress_late
 06-22 08:31 UT  06-22 05:31 local  sun  -16.0  lock_dome_at_hard_cutoff
@@ -29,4 +28,3 @@
 06-22 09:12 UT  06-22 06:12 local  sun   -7.1  ssa_refresh
 06-22 09:36 UT  06-22 06:36 local  sun   -1.1  park_telescope_after_flats
 06-22 10:12 UT  06-22 07:12 local  sun   +5.5  qc_pass_final
-06-22 10:12 UT  06-22 07:12 local  sun   +5.5  make_queue
