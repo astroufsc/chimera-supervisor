@@ -33,16 +33,22 @@ Semantics
 * Conditions are evaluated in order and ANDed; the first failing condition
   stops the item (so put cheap checks first and ``ask_operator`` last).
   For OR, write two items.
+* A condition that raises an error is unknown. An item with an unknown
+  condition and no failing one is unknown: it does not fire and keeps its
+  stored status, unless it has ``safety: true``.
 * ``run: on_change`` fires responses when the aggregate status flips from
   false to true; ``run: always`` fires on every cycle while it holds.
+  An ``on_change`` item that has no stored status yet (new or renamed, or a
+  new state database) records its status without firing.
 * ``on_error: continue`` runs the remaining responses even if one fails
   (close-down lists must try everything); ``abort`` stops at the first
   failure (don't take flats if the dome didn't open).
 * ``safety`` must be ``true`` or ``false``; any other value is a load
-  error. ``chimera-supervisor validate`` gives the number of items with
-  ``safety: true`` in each file, ``chimera-supervisor items`` marks them
-  ``[safety]``, and the reload message counts them. Once the engine uses
-  the key, these items are evaluated as described in ``docs/DESIGN.md``.
+  error. An item with ``safety: true`` counts an unknown result as a pass,
+  and it fires the first time that its conditions hold, also with no stored
+  status. ``chimera-supervisor validate`` gives the number of these items
+  in each file, ``chimera-supervisor items`` marks them ``[safety]``, and
+  the reload message counts them. ``docs/DESIGN.md`` has the details.
 * Items without ``conditions`` never run automatically; trigger them with
   ``chimera-supervisor run <item>`` or Telegram ``/run <item>`` / ``/list``.
 * ``menu: false`` keeps such an item runnable by name but off the ``/list``
