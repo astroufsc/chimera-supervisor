@@ -24,7 +24,7 @@ from chimera.core.constants import SYSTEM_CONFIG_DIRECTORY
 from chimera.core.event import event
 from chimera.interfaces.telescope import TelescopeStatus
 
-from chimera_supervisor.core import checklist, snapshot, weather
+from chimera_supervisor.core import checklist, rules, safety_rules, snapshot, weather
 from chimera_supervisor.core.actions import Action
 from chimera_supervisor.core.checklist import ChecklistItem
 from chimera_supervisor.core.context import Context
@@ -113,6 +113,9 @@ class Supervisor(ChimeraObject):
         # safety_period seconds, with reads bound by safety_read_timeout
         "safety_period": 10.0,
         "safety_read_timeout": 5.0,
+        # the rules of the checklist's safety section: off, or shadow (each
+        # safety cycle logs the action that they choose)
+        "safety_rules": "off",
     }
 
     def __init__(self):
@@ -140,6 +143,9 @@ class Supervisor(ChimeraObject):
         )
         self._main_loop: Loop | None = None
         self._safety_loop: Loop | None = None
+        # the rules of the safety section, run by the safety loop
+        self._rules_mode = "off"
+        self._rules: safety_rules.Runner | None = None
         # read from the site at the first control tick (see _read_site)
         self._site_sun: SiteSun | None = None
         self._simulated_clock = False
@@ -266,6 +272,7 @@ class Supervisor(ChimeraObject):
         runs the safety engine every ``safety_period`` seconds, and the main
         loop runs the main engine.  ``reload_checklist`` gives the safety
         engine its items and context."""
+        self._rules_mode = safety_rules.parse_mode(self["safety_rules"])
         self.safety_engine = Engine(
             ctx=Context(),
             store=self.store,
@@ -308,6 +315,9 @@ class Supervisor(ChimeraObject):
                 self.safety_engine.run_cycle()
             except CheckAbortedError:
                 self.log.info("safety cycle aborted")
+                return
+            if self._rules is not None:
+                self._rules.cycle(self.safety_engine.ctx, self.safety_engine.ran)
 
     def _hand_off(self, item: ChecklistItem, responses: list[Action]) -> None:
         """Give the main loop the responses of a safety item that the safety
@@ -582,17 +592,19 @@ class Supervisor(ChimeraObject):
         """(Re)load every checklist YAML from checklist_dir."""
         directory = os.path.expanduser(str(self["checklist_dir"]))
         try:
-            items = checklist.load_directory(directory).items
+            loaded = checklist.load_directory(directory)
         except ConfigError as e:
             message = f"checklist reload FAILED, keeping previous configuration: {e}"
             self.log.error(message)
             return message
+        items = loaded.items
         with self._cycle_lock, self._safety_lock:
             self.engine.load(items)
             # the same item objects, so that activate and deactivate reach
             # both engines
             self.safety_engine.items = self.engine.items
             self._set_contexts()
+            self._rules = self._rules_runner(loaded.rules)
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
             f"({len(self.engine.manual_items())} manual, "
@@ -610,6 +622,32 @@ class Supervisor(ChimeraObject):
             return message
         self.log.info(message)
         return message
+
+    def _rules_runner(self, section: rules.Rules | None) -> safety_rules.Runner | None:
+        """The runner of the safety section for ``safety_rules``, or None
+        when the rules do not run.  It keeps the state of the reasons whose
+        rule did not change."""
+        if section is None:
+            if self._rules_mode != "off":
+                self.log.warning(
+                    "safety_rules is %s, but no checklist file has a safety section",
+                    self._rules_mode,
+                )
+            return None
+        if self._rules_mode == "off":
+            self.log.info(
+                "safety rules of %s not used: safety_rules is off", section.source
+            )
+            return None
+        self.log.info(
+            "safety rules (%s) from %s: %s",
+            self._rules_mode,
+            section.source,
+            ", ".join(reason.name for reason in section.reasons) or "no reasons",
+        )
+        return safety_rules.Runner(
+            section, self._rules_mode, self.log, previous=self._rules
+        )
 
     #: how long an operator command waits for the current checklist cycle
     #: before answering "busy" (a cycle can legitimately take proxy_timeout)

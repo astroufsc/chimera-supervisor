@@ -135,7 +135,38 @@ item. It gives one rule for each reason to keep the dome closed::
   ``chimera-supervisor validate`` checks the section and gives its number of
   reasons.
 
-The supervisor loads and checks the section, but does not use it yet.
+The controller key ``safety_rules`` says what the rules do:
+
+* ``off`` (the default): the rules do not run.
+* ``shadow``: after the safety items of each safety cycle, the rules work
+  out the reasons that hold, and the action that they choose, from the
+  safety snapshot and the sun. They only log it, in the supervisor log, one
+  line each time that the action, the reasons that hold or the dome's slit
+  change, and each time that a safety item runs. The line also names the
+  safety items that ran in that cycle, so the log compares the rules with
+  the items.
+
+Each cycle, a reason holds while its value is past the ``close_`` limit,
+and until its value has stayed past the ``reopen_`` limit for
+``reopen_after``. The weather reasons take the unsafe extreme of the fresh
+stations, as the weather conditions do (see "Weather data" below). A reason
+whose value is unknown (no fresh station, a failed read, no snapshot, or
+for ``sun`` no site coordinates) holds, and the line says so. Its time past
+the ``reopen_`` limit starts again when the value is known again.
+
+Two lock keys of the dome hold the rules too: ``operator`` closes the dome,
+and ``manual`` keeps the dome as it is and stops the automation. The
+action is:
+
+* ``close`` when a reason with ``action: close`` or ``operator`` holds,
+* else ``keep`` when ``manual`` holds,
+* else ``stop`` when a reason with ``action: stop`` holds,
+* else ``open-allowed``.
+
+The state of the reasons is kept in memory. After a restart each reason
+holds until its value has stayed past the ``reopen_`` limit for
+``reopen_after``. A reload keeps the state of each reason whose rule did
+not change.
 
 Weather data
 ------------

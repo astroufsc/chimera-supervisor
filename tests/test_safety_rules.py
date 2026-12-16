@@ -1,0 +1,357 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
+
+"""The safety rules in each safety cycle, with a fake clock."""
+
+import dataclasses
+import datetime
+import logging
+
+import pytest
+import yaml
+
+from chimera_supervisor.controllers.supervisor import Supervisor
+from chimera_supervisor.core import rules, safety_rules, snapshot
+from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.exceptions import ConfigError
+from chimera_supervisor.notification import RecordingNotifier
+from chimera_supervisor.persistence.state import StateStore
+
+from .fakes import FakeDome, FakeSite, FakeWeatherStation, make_context
+
+
+def section(text: str) -> rules.Rules:
+    return rules.parse_section(yaml.safe_load(text)["safety"], "test")
+
+
+T0 = datetime.datetime(2026, 7, 6, 3, 0, 0)
+SAFE = {
+    "humidity": 50.0,
+    "temperature": 15.0,
+    "dew_point": 5.0,
+    "wind_speed": 5.0,
+    "transparency": 90.0,
+    "rain": False,
+}
+
+
+class FakeSun:
+    def __init__(self, altitude=-30.0):
+        self.alt = altitude
+
+    def altitude(self, when):
+        return self.alt
+
+
+class Cycles:
+    """A tracker over a context whose snapshot the test writes, at a time
+    that the test moves (the fake clock)."""
+
+    def __init__(self, text, **context):
+        self.ctx = make_context(**context)
+        self.ctx.sun = FakeSun()
+        self.time = T0
+        self.tracker = safety_rules.Tracker(section(text))
+
+    def run(self, minutes=0.0, slit=True, stale=False, **values):
+        """Move the clock, write a snapshot with ``values`` (None: a failed
+        read), and decide."""
+        self.time += datetime.timedelta(minutes=minutes)
+        t = self.time
+        stamp = t - datetime.timedelta(hours=1) if stale else t
+        station = {"measured_at": snapshot.Reading(stamp, None, t)}
+        for key, value in {**SAFE, **values}.items():
+            station[key] = (
+                snapshot.Reading(None, "no answer within 5 s", t)
+                if value is None
+                else snapshot.Reading(value, None, t)
+            )
+        dome = {"slit_open": snapshot.Reading(slit, None, t)}
+        self.ctx.snapshot = snapshot.Snapshot(
+            time=t, domes=(dome,), weather_stations=(station,)
+        )
+        return self.tracker.decide(self.ctx)
+
+
+@pytest.mark.parametrize(
+    ("rule", "unsafe", "action"),
+    [
+        ("humidity: {close_above: 98}", {"humidity": 99.0}, "close"),
+        ("wind: {close_above: 16}", {"wind_speed": 17.0}, "close"),
+        ("dew_point: {close_above: 10}", {"dew_point": 11.0}, "close"),
+        ("dew_gap: {close_below: 2}", {"temperature": 10.0, "dew_point": 9.0}, "close"),
+        (
+            "transparency: {close_below: 30, action: stop}",
+            {"transparency": 20.0},
+            "stop",
+        ),
+        ("rain: {close_when: raining}", {"rain": True}, "close"),
+        ("sun: {close_above: 0}", {"sun": 5.0}, "close"),
+    ],
+)
+def test_each_reason_starts_and_ends(rule, unsafe, action):
+    cycles = Cycles(f"safety:\n  {rule}\n")
+    name = rule.split(":")[0]
+    assert cycles.run().action == "open-allowed"
+    if "sun" in unsafe:
+        cycles.ctx.sun.alt = unsafe.pop("sun")
+    decision = cycles.run(1, **unsafe)
+    assert (decision.action, decision.names) == (action, (name,))
+    cycles.ctx.sun.alt = -30.0
+    assert cycles.run(1).action == "open-allowed"
+
+
+def test_the_unsafe_extreme_of_the_stations():
+    cycles = Cycles("safety:\n  humidity: {close_above: 98}\n")
+    cycles.run()
+    wet = dict(cycles.ctx.snapshot.weather_stations[0])
+    wet["humidity"] = snapshot.Reading(99.0, None, T0)
+    cycles.ctx.snapshot = dataclasses.replace(
+        cycles.ctx.snapshot,
+        weather_stations=(cycles.ctx.snapshot.weather_stations[0], wet),
+    )
+    decision = cycles.tracker.decide(cycles.ctx)
+    assert decision.texts == ("humidity: 99.00 at station 1 above 98",)
+
+
+def test_a_reason_ends_only_after_reopen_after_below_reopen_below():
+    cycles = Cycles(
+        "safety:\n  humidity: {close_above: 98, reopen_below: 97, reopen_after: 15m}\n"
+    )
+    steps = [
+        (0, 99.0, "99.00 at station 0 above 98"),
+        (5, 97.5, "97.50 at station 0, not below 97 yet"),
+        (5, 96.0, "96.00 at station 0 below 97 for 0s of 15m"),
+        (10, 96.5, "96.50 at station 0 below 97 for 10m of 15m"),
+        # back above reopen_below: the time starts again
+        (2, 97.2, "97.20 at station 0, not below 97 yet"),
+        (1, 96.0, "96.00 at station 0 below 97 for 0s of 15m"),
+        (14, 96.0, "96.00 at station 0 below 97 for 14m of 15m"),
+    ]
+    for minutes, humidity, text in steps:
+        decision = cycles.run(minutes, humidity=humidity)
+        assert decision.texts == (f"humidity: {text}",)
+        assert decision.action == "close"
+    assert cycles.run(1, humidity=96.0).action == "open-allowed"
+    # between the limits, a reason that does not hold does not start
+    assert cycles.run(1, humidity=97.9).action == "open-allowed"
+    assert cycles.run(1, humidity=98.1).action == "close"
+
+
+def test_rain_ends_after_it_is_dry_for_reopen_after():
+    cycles = Cycles("safety:\n  rain: {close_when: raining, reopen_after: 30m}\n")
+    assert cycles.run(rain=True).texts == ("rain: raining at station 0",)
+    assert cycles.run(10).texts == ("rain: dry at 1 station(s) for 0s of 30m",)
+    assert cycles.run(29).action == "close"
+    assert cycles.run(1).action == "open-allowed"
+
+
+def test_unknown_data_holds_and_says_so():
+    cycles = Cycles(
+        "safety:\n"
+        "  humidity: {close_above: 98, reopen_below: 97, reopen_after: 15m}\n"
+        "  rain: {close_when: raining}\n"
+        "  sun: {close_above: 0}\n"
+    )
+    cycles.run(humidity=99.0)
+    cycles.run(1, humidity=90.0)
+    cycles.run(10, humidity=90.0)
+
+    decision = cycles.run(1, stale=True)
+    assert decision.action == "close"
+    assert decision.texts == (
+        "humidity: unknown, counts as holding (station 0: stale)",
+        "rain: unknown, counts as holding (station 0: stale)",
+    )
+    # the time below reopen_below starts again after the gap
+    assert cycles.run(1).texts == (
+        "humidity: 50.00 at station 0 below 97 for 0s of 15m",
+    )
+    assert cycles.run(1, rain=None).texts[1:] == (
+        "rain: unknown, counts as holding (station 0: rain unknown "
+        "(no answer within 5 s))",
+    )
+
+    cycles.ctx.sun = None
+    assert "sun: unknown, counts as holding (the site's coordinates are unknown)" in (
+        cycles.run(1).texts
+    )
+    cycles.ctx.snapshot = None
+    decision = cycles.tracker.decide(cycles.ctx)
+    assert decision.names == ("humidity", "rain", "sun")
+    assert all("no snapshot of the instruments" in text for text in decision.texts)
+
+
+def test_a_new_tracker_starts_each_reason_as_holding():
+    text = (
+        "safety:\n  humidity: {close_above: 98, reopen_below: 97, reopen_after: 15m}\n"
+    )
+    cycles = Cycles(text)
+    assert cycles.run().action == "close"
+    assert cycles.run(15).action == "open-allowed"
+
+    # the same rule after a reload keeps its state
+    cycles.tracker = safety_rules.Tracker(section(text), previous=cycles.tracker)
+    assert cycles.run(1).action == "open-allowed"
+    # a changed rule starts again
+    changed = text.replace("15m", "20m")
+    cycles.tracker = safety_rules.Tracker(section(changed), previous=cycles.tracker)
+    assert cycles.run(1).action == "close"
+
+
+def test_the_operator_holds():
+    cycles = Cycles(
+        "safety:\n"
+        "  transparency: {close_below: 30, action: stop}\n"
+        "  wind: {close_above: 16}\n"
+    )
+    flags = cycles.ctx.flags
+    assert cycles.run().action == "open-allowed"
+
+    flags.lock("dome", "manual")
+    decision = cycles.run(1)
+    assert (decision.action, decision.texts) == (
+        "keep",
+        ("manual: the dome has this lock key",),
+    )
+    # manual keeps the dome open when a stop reason holds
+    assert cycles.run(1, transparency=10.0).action == "keep"
+    # a reason that closes still closes
+    assert cycles.run(1, transparency=10.0, wind_speed=20.0).action == "close"
+    flags.unlock("dome", "manual")
+    assert cycles.run(1, transparency=10.0).action == "stop"
+
+    flags.lock("dome", "operator")
+    assert cycles.run(1).names == ("operator",)
+    assert cycles.run(1).action == "close"
+    flags.unlock("dome", "operator")
+    assert cycles.run(1).action == "open-allowed"
+
+
+def test_holds_that_cannot_be_read_count_as_holding():
+    class BrokenStore:
+        def has_key(self, instrument, key):
+            raise OSError("disk I/O error")
+
+    cycles = Cycles("safety: {}\n")
+    cycles.ctx.flags = BrokenStore()
+    decision = cycles.run()
+    assert decision.action == "close"
+    assert decision.texts == (
+        "operator: unknown, counts as holding (OSError('disk I/O error'))",
+        "manual: unknown, counts as holding (OSError('disk I/O error'))",
+    )
+
+
+def test_shadow_logs_one_line_per_change(caplog):
+    cycles = Cycles("safety:\n  humidity: {close_above: 98}\n")
+    log = logging.getLogger("test.rules")
+    runner = safety_rules.Runner(cycles.tracker.rules, "shadow", log)
+    runner.tracker = cycles.tracker
+
+    def cycle(ran=(), slit=True, **values):
+        cycles.run(1, slit=slit, **values)
+        with caplog.at_level(logging.INFO, logger="test.rules"):
+            caplog.clear()
+            runner.cycle(cycles.ctx, list(ran))
+        return [record.getMessage() for record in caplog.records]
+
+    assert cycle() == [
+        "safety rules (shadow): open-allowed; holding: nothing; dome slit: open; "
+        "safety items run: none"
+    ]
+    assert cycle() == []
+    assert cycle(humidity=99.0) == [
+        "safety rules (shadow): close; holding: humidity: 99.00 at station 0 above "
+        "98; dome slit: open; safety items run: none"
+    ]
+    assert cycle(humidity=99.5) == []
+    assert cycle(["close_on_humidity"], humidity=99.5) == [
+        "safety rules (shadow): close; holding: humidity: 99.50 at station 0 above "
+        "98; dome slit: open; safety items run: close_on_humidity"
+    ]
+    assert cycle(humidity=99.5, slit=False) == [
+        "safety rules (shadow): close; holding: humidity: 99.50 at station 0 above "
+        "98; dome slit: closed; safety items run: none"
+    ]
+    assert cycle(slit=False) == [
+        "safety rules (shadow): open-allowed; holding: nothing; dome slit: closed; "
+        "safety items run: none"
+    ]
+
+
+def test_shadow_mode_in_the_safety_cycle(tmp_path, caplog):
+    document = (
+        "safety:\n  humidity: {close_above: 98}\n"
+        "close_on_humidity:\n  safety: true\n  conditions:\n"
+        "    - condition: humidity\n      above: 98\n"
+        "    - condition: dome\n      slit: open\n"
+        "  responses:\n    - action: notify\n      message: humid\n"
+    )
+    with caplog.at_level(logging.INFO):
+        supervisor, instruments = supervisor_over_fakes(tmp_path, document, "shadow")
+        instruments["/Weather/0"].values["humidity"] = 99.0
+        instruments["/Dome/0"].slit_open = True
+        caplog.clear()
+        supervisor._safety_cycle()
+
+    assert supervisor.notifier.messages == ["humid"]
+    assert [
+        r.getMessage() for r in caplog.records if "safety rules" in r.getMessage()
+    ] == [
+        "safety rules (shadow): close; holding: humidity: 99.00 at station 0 above "
+        "98; dome slit: open; safety items run: close_on_humidity"
+    ]
+    # shadow mode only logs
+    assert instruments["/Dome/0"].calls == []
+
+
+def test_safety_rules_off_runs_no_rules(tmp_path, caplog):
+    with caplog.at_level(logging.INFO):
+        supervisor, _ = supervisor_over_fakes(
+            tmp_path, "safety:\n  humidity: {close_above: 98}\n", "off"
+        )
+    assert supervisor._rules is None
+    assert any(
+        "not used: safety_rules is off" in r.getMessage() for r in caplog.records
+    )
+
+
+def test_an_unknown_safety_rules_mode_does_not_start(tmp_path):
+    with pytest.raises(ConfigError, match="safety_rules: expected one of off, shadow"):
+        supervisor_over_fakes(tmp_path, "", "on")
+
+
+def supervisor_over_fakes(tmp_path, document, mode):
+    """A Supervisor over the fakes with its checklist loaded, and no loop
+    running: the test runs the cycles."""
+    instruments = {
+        "/Site/0": FakeSite(),
+        "/Dome/0": FakeDome(),
+        "/Weather/0": FakeWeatherStation(),
+    }
+    (tmp_path / "checklist.yaml").write_text(document)
+    supervisor = Supervisor()
+    supervisor["checklist_dir"] = str(tmp_path)
+    supervisor["safety_rules"] = mode
+    supervisor.store = StateStore(":memory:")
+    supervisor.notifier = RecordingNotifier()
+    supervisor._locations = {
+        "site": ["/Site/0"],
+        "dome": ["/Dome/0"],
+        "weatherstations": ["/Weather/0"],
+    }
+    supervisor.get_proxy = instruments.__getitem__
+    # the stations stamp the fake site's clock
+    supervisor._simulated_clock = True
+    for name in ("site", "dome", "weatherstations"):
+        supervisor.store.register_instrument(name)
+    supervisor.engine = Engine(
+        ctx=supervisor._build_context(),
+        store=supervisor.store,
+        log=supervisor.log,
+        safety=False,
+    )
+    supervisor._setup_loops()
+    supervisor.reload_checklist()
+    return supervisor, instruments

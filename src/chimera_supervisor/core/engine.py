@@ -103,6 +103,8 @@ class Engine:
         self._unknown: dict[str, str] = {}
         #: item name -> failure streak, for the items whose responses failed
         self._retries: dict[str, _Retry] = {}
+        #: the items whose responses ran in the last cycle
+        self.ran: list[str] = []
         self._reader = SnapshotReader(self.log)
         self._stations = weather.StationLog(self.log)
 
@@ -157,6 +159,7 @@ class Engine:
         """Take the snapshot, then evaluate every active automatic item once,
         in :meth:`cycle_order`."""
         self.must_stop.clear()
+        self.ran = []
         try:
             self.take_snapshot()
         except Exception as e:
@@ -278,6 +281,7 @@ class Engine:
                 "; ".join(messages),
                 len(item.responses),
             )
+            self.ran.append(item.name)
             if not self.run_responses(item):
                 # not done: the stored status stays, so the item fires again
                 # after its backoff while its conditions hold

@@ -176,6 +176,7 @@ proxy_timeout:           NEW  bound on each call through the command proxies (s,
 read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
 safety_period:           NEW  time between two cycles of the safety loop (s, default 10)
 safety_read_timeout:     NEW  bound on the reads of the safety snapshot (s, default 5)
+safety_rules:            NEW  the rules of the safety section: off (default) | shadow
 ```
 
 ## Repository split
@@ -324,6 +325,39 @@ that takes long never delays a safety item.
 - Each loop logs when it starts and when it stops. An exception that
   escapes a cycle is logged, the first one of a series is broadcast, and
   the loop starts again after 10 s. `stop_checklist` pauses both loops.
+
+### The safety rules
+
+`core/rules.py` reads the `safety:` section of the checklist (one file
+may have it), and `core/safety_rules.py` runs its rules on the safety
+loop, after the safety items of each cycle. The controller key `safety_rules` switches them: `off`
+(default) or `shadow`.
+
+- `Tracker` keeps, for each reason, whether it holds and since when its
+  value has been past the reopen limit. A reason starts holding when the
+  value goes past the close limit, and it ends after the value has stayed
+  past the reopen limit for `reopen_after`. A value between the two
+  limits starts that time again.
+- The values come from the safety snapshot: the weather reasons take the
+  unsafe extreme of the fresh stations through `weather.fresh_values`, as
+  the weather conditions do, and `sun` takes `ctx.sun.altitude()` at the
+  snapshot time. An unknown value makes the reason hold (fail closed), and
+  its text says so.
+- The operator holds are the lock keys `operator` and `manual` of the
+  dome, read from the flags each cycle. A flag store that cannot be read
+  makes both hold.
+- `Tracker.decide()` chooses `close` (a reason that closes, or
+  `operator`), else `keep` (`manual`), else `stop` (a reason with
+  `action: stop`), else `open-allowed`. A reason that closes the dome
+  still closes it under `manual`, as the weather items of the sites do.
+- `Runner` logs the choice in shadow mode: one line each time that the
+  action, the reasons that hold or the dome's slit change, and each time
+  that a safety item ran (`Engine.ran`), so that the log compares the
+  rules with the items. An error in the rules is logged once and does not
+  stop the safety items.
+- The state is in memory only. A restart starts each reason as holding,
+  so after a restart a reason ends only after `reopen_after` of good data.
+  A reload keeps the state of the reasons whose rule did not change.
 
 ### The snapshot
 
