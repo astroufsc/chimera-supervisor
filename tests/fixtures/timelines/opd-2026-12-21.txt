@@ -1,0 +1,32 @@
+# 24 h from 12-21 15:00 UT  12-21 12:00 local (UT-3), one cycle every 60 s
+# sunset                  12-21 21:46 UT  12-21 18:46 local
+# sunset_twilight_begin   12-21 22:42 UT  12-21 19:42 local
+# sunset_twilight_end     12-21 23:14 UT  12-21 20:14 local
+# sunrise_twilight_begin  12-22 06:47 UT  12-22 03:47 local
+# sunrise_twilight_end    12-22 07:18 UT  12-22 04:18 local
+# sunrise                 12-22 08:15 UT  12-22 05:15 local
+12-21 15:00 UT  12-21 12:00 local  sun  +89.1  lock_dome_on_sunrise
+12-21 15:00 UT  12-21 12:00 local  sun  +89.1  opop_refresh
+12-21 15:00 UT  12-21 12:00 local  sun  +89.1  make_queue
+12-21 15:00 UT  12-21 12:00 local  sun  +89.1  ssa_refresh
+12-21 15:00 UT  12-21 12:00 local  sun  +89.1  weather_station_ok
+12-21 15:00 UT  12-21 12:00 local  sun  +89.1  aag_station_ok
+12-21 15:30 UT  12-21 12:30 local  sun  +83.1  park_telescope_after_flats
+12-21 18:47 UT  12-21 15:47 local  sun  +38.2  test_lamp_on_evening
+12-21 18:53 UT  12-21 15:53 local  sun  +36.9  test_lamp_off_evening
+12-21 20:47 UT  12-21 17:47 local  sun  +11.8  disk_space_check
+12-21 20:47 UT  12-21 17:47 local  sun  +11.8  unlock_dome_on_sunset
+12-21 20:47 UT  12-21 17:47 local  sun  +11.8  open_dome_at_sunset
+12-21 20:47 UT  12-21 17:47 local  sun  +11.8  gps_time_check
+12-21 20:47 UT  12-21 17:47 local  sun  +11.8  tonight_queue_check
+12-21 23:47 UT  12-21 20:47 local  sun  -24.2  qc_pass_early
+12-22 01:15 UT  12-21 22:15 local  sun  -37.3  night_progress_early
+12-22 02:47 UT  12-21 23:47 local  sun  -43.9  qc_pass_middle
+12-22 04:15 UT  12-22 01:15 local  sun  -40.6  night_progress_mid
+12-22 07:46 UT  12-22 04:46 local  sun   -6.8  opop_refresh
+12-22 07:46 UT  12-22 04:46 local  sun   -6.8  ssa_refresh
+12-22 08:08 UT  12-22 05:08 local  sun   -1.4  stop_robobs_end_of_night
+12-22 08:31 UT  12-22 05:31 local  sun   +2.7  lock_dome_at_hard_cutoff
+12-22 08:31 UT  12-22 05:31 local  sun   +2.7  park_telescope_after_flats
+12-22 08:46 UT  12-22 05:46 local  sun   +5.7  qc_pass_final
+12-22 09:47 UT  12-22 06:47 local  sun  +18.8  make_queue
