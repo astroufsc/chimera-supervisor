@@ -8,6 +8,7 @@ import threading
 import time
 
 import pytest
+from chimera.controllers.scheduler.status import SchedulerStatus
 
 from chimera_supervisor.controllers.supervisor import Supervisor
 from chimera_supervisor.core.engine import Engine
@@ -106,6 +107,7 @@ def observatory(tmp_path):
             store=supervisor.store,
             log=supervisor.log,
             safety=False,
+            response_deadline=5.0,
         )
         supervisor._setup_loops()
         supervisor.reload_checklist()
@@ -197,9 +199,10 @@ def test_photos_of_a_safety_item_reach_the_main_loop(observatory):
     assert wait_for(lambda: supervisor.notifier.photos)
     assert observatory.instruments["/Dome/0"].calls == ["close_slit"]
     threads = supervisor.notifier.threads
-    # the notify runs on the safety loop, and the photo after it on the main
+    # the notify runs on the safety loop, and the photo after it on a thread
+    # of the main loop
     assert threads.index(("closed for rain", "supervisor-safety")) < threads.index(
-        ("http://camera/dome.jpg", "supervisor-main")
+        ("http://camera/dome.jpg", "supervisor-main-send_photo")
     )
 
 
@@ -262,3 +265,97 @@ park_at_dawn:
         "telescopes",
         "weather_stations",
     ]
+
+
+SLOW_PROCEDURE = """
+slow_procedure:
+  responses:
+    - action: fan
+      do: switch_on
+      fan: /Fan/slow
+quick_procedure:
+  responses:
+    - action: notify
+      message: quick
+on_scheduler_error:
+  responses:
+    - action: notify
+      message: scheduler error hook
+"""
+
+
+def test_a_run_of_a_slow_procedure_answers_at_once(observatory):
+    supervisor = observatory(SLOW_PROCEDURE)
+    fan = observatory.instruments["/Fan/slow"]
+
+    started = time.monotonic()
+    assert supervisor.run_action("slow_procedure") is True
+    assert time.monotonic() - started < 1
+    assert fan.entered.wait(3)
+    assert supervisor.run_action("no_such_item") is False
+
+    fan.release.set()
+    assert wait_for(
+        lambda: "'slow_procedure' finished." in supervisor.notifier.messages
+    )
+
+
+def test_a_hook_during_a_slow_procedure_is_queued(observatory):
+    supervisor = observatory(SLOW_PROCEDURE)
+    fan = observatory.instruments["/Fan/slow"]
+    supervisor.run_action("slow_procedure")
+    assert fan.entered.wait(3)
+
+    supervisor._watch_program_complete(None, SchedulerStatus.ERROR, "lost guide star")
+    time.sleep(0.1)
+    assert "scheduler error hook" not in supervisor.notifier.messages
+
+    fan.release.set()
+    assert wait_for(lambda: "scheduler error hook" in supervisor.notifier.messages)
+    messages = supervisor.notifier.messages
+    assert messages.index("'slow_procedure' finished.") < messages.index(
+        "scheduler error hook"
+    )
+    # the hook runs on the main loop, after the procedure
+    assert ("scheduler error hook", "supervisor-main-notify") in (
+        supervisor.notifier.threads
+    )
+
+
+def test_a_response_past_its_deadline_is_alerted_and_the_main_loop_goes_on(
+    observatory, caplog
+):
+    supervisor = observatory(SLOW_PROCEDURE)
+    supervisor.engine.response_deadline = 0.2
+    fan = observatory.instruments["/Fan/slow"]
+    messages = supervisor.notifier.messages
+
+    with caplog.at_level(logging.INFO, logger=supervisor.log.name):
+        supervisor.run_action("slow_procedure")
+        supervisor.run_action("quick_procedure")
+        assert wait_for(lambda: "'quick_procedure' finished." in messages)
+        assert (
+            "[slow_procedure] response fan did not end within 0.2 s: it counts as "
+            "failed and runs on in the background"
+        ) in messages
+        assert messages.index("'slow_procedure' FAILED.") < messages.index("quick")
+
+        # while the late run goes on, the same response does not start again
+        supervisor.run_action("slow_procedure")
+        assert wait_for(lambda: messages.count("'slow_procedure' FAILED.") == 2)
+        assert fan.calls == []
+
+        fan.release.set()
+        assert wait_for(lambda: fan.calls == ["switch_on"])
+        assert wait_for(
+            lambda: any(
+                "[slow_procedure] response fan ended" in r.getMessage()
+                and "after its deadline" in r.getMessage()
+                for r in caplog.records
+            )
+        )
+    logged = [r.getMessage() for r in caplog.records]
+    assert (
+        "[slow_procedure] response fan failed: an earlier run passed its deadline "
+        "and still runs"
+    ) in logged

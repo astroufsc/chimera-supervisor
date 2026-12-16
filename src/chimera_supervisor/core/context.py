@@ -96,7 +96,7 @@ class Context:
     #: resolve an arbitrary chimera location ("/FanClass/name") to a proxy
     resolve: Callable[[str], Any] = lambda location: None
 
-    #: run another checklist item's responses by name (used by future
+    #: queue another checklist item's responses by name (used by future
     #: call_action response; also exposed to the CLI/bot)
     run_action: Callable[[str], bool] = lambda name: False
 

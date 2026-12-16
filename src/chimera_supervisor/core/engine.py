@@ -3,14 +3,16 @@
 
 """The checklist engine.
 
-Pure logic, no threads, no chimera imports: the ``Supervisor`` controller
-drives ``run_cycle()`` from its own loop and forwards the observer callbacks
-as chimera events.  Everything here is testable with fakes.
+No chimera imports: the ``Supervisor`` controller drives ``run_cycle()``
+from its own loop and forwards the observer callbacks as chimera events.
+The only threads that the engine starts are those of the responses that
+run with a deadline.  Everything here is testable with fakes.
 """
 
 import datetime
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -36,6 +38,11 @@ RETRY_MAX_WAIT = datetime.timedelta(minutes=10)
 #: the other responses of an item (photos, scripts, fans, ...) to
 #: ``hand_off``, because they can take long
 SAFETY_RESPONSES = frozenset({"dome", "telescope", "stop_all", "lock", "notify"})
+
+#: seconds added to the own ``timeout`` of a response (``run_script``,
+#: ``ask_operator``) to give its deadline, when that is longer than the
+#: engine's ``response_deadline``
+DEADLINE_MARGIN = 60.0
 
 
 @dataclass
@@ -94,6 +101,9 @@ class Engine:
     #: when set, :meth:`run_responses` runs only the SAFETY_RESPONSES of an
     #: item, and then calls ``hand_off(item, others)`` with the others
     hand_off: Callable[[ChecklistItem, list[Action]], None] | None = None
+    #: when set, each response runs on a thread of its own, and
+    #: :meth:`run_responses` waits for it at most :meth:`deadline` seconds
+    response_deadline: float | None = None
 
     def __post_init__(self) -> None:
         self.items: list[ChecklistItem] = []
@@ -103,6 +113,9 @@ class Engine:
         self._unknown: dict[str, str] = {}
         #: item name -> failure streak, for the items whose responses failed
         self._retries: dict[str, _Retry] = {}
+        #: id -> (response, thread) of the responses that passed their
+        #: deadline and still run
+        self._late: dict[int, tuple[Action, threading.Thread]] = {}
         self._reader = SnapshotReader(self.log)
         self._stations = weather.StationLog(self.log)
 
@@ -336,7 +349,7 @@ class Engine:
             self._notify(self.observer.response_begin, item, response)
             ok = True
             try:
-                response.execute(self.ctx)
+                self._execute(item, response)
             except ActionError as e:
                 self.log.warning(
                     "[%s] response %s failed: %s", item.name, response.kind, e
@@ -359,6 +372,65 @@ class Engine:
             except Exception:
                 self.log.exception("[%s] could not hand off responses", item.name)
         return all_ok
+
+    def deadline(self, response: Action) -> float:
+        """The seconds that :meth:`run_responses` waits for ``response``:
+        ``response_deadline``, or the own ``timeout`` of the response and
+        DEADLINE_MARGIN when that is longer."""
+        own = getattr(response, "timeout", None)
+        if isinstance(own, datetime.timedelta):
+            return max(self.response_deadline, own.total_seconds() + DEADLINE_MARGIN)
+        return self.response_deadline
+
+    def _execute(self, item: ChecklistItem, response: Action) -> None:
+        """Run one response.  With a ``response_deadline`` it runs on a
+        thread of its own.  When it passes its deadline, it fails, the
+        failure is logged and broadcast, and the engine goes on.  Python
+        cannot stop the thread: it runs on in the background, its result is
+        only logged when it ends, and until then the same response fails at
+        once instead of starting a second time."""
+        if self.response_deadline is None:
+            response.execute(self.ctx)
+            return
+        late = self._late.get(id(response))
+        if late is not None and late[1].is_alive():
+            raise ActionError("an earlier run passed its deadline and still runs")
+        ctx, deadline, started = self.ctx, self.deadline(response), time.monotonic()
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                response.execute(ctx)
+            except BaseException as e:
+                errors.append(e)
+            if self._late.pop(id(response), None) is not None:
+                self.log.warning(
+                    "[%s] response %s ended %.0f s after it started, after its "
+                    "deadline (%s)",
+                    item.name,
+                    response.kind,
+                    time.monotonic() - started,
+                    f"error: {errors[0]!r}" if errors else "no error",
+                )
+
+        thread = threading.Thread(
+            target=run,
+            name=f"{threading.current_thread().name}-{response.kind}",
+            daemon=True,
+        )
+        thread.start()
+        thread.join(deadline)
+        if thread.is_alive():
+            self._late[id(response)] = (response, thread)
+            message = (
+                f"[{item.name}] response {response.kind} did not end within "
+                f"{deadline:g} s: it counts as failed and runs on in the background"
+            )
+            self.log.error(message)
+            self._broadcast(message)
+            raise ActionError(f"no end within {deadline:g} s")
+        if errors:
+            raise errors[0]
 
     def run_action(self, name: str) -> bool:
         """Manually trigger an item's responses, skipping its conditions."""

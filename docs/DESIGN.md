@@ -176,6 +176,7 @@ proxy_timeout:           NEW  bound on each call through the command proxies (s,
 read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
 safety_period:           NEW  time between two cycles of the safety loop (s, default 10)
 safety_read_timeout:     NEW  bound on the reads of the safety snapshot (s, default 5)
+response_deadline:       NEW  longest wait of the main loop for one response (s, default 900)
 ```
 
 ## Repository split
@@ -309,11 +310,29 @@ that takes long never delays a safety item.
 - The safety loop runs only the `dome`, `telescope`, `stop_all`, `lock`
   and `notify` responses of a safety item (`SAFETY_RESPONSES` in
   `core/engine.py`). The engine hands the other responses, such as
-  `send_photo` and `run_script`, to `Supervisor._hand_off` after them. The
-  main loop runs them, in order, before its next cycle. With
+  `send_photo` and `run_script`, to `Supervisor._hand_off` after them,
+  which puts them on the queue of the main loop. With
   `on_error: abort`, a failed response stops the list and nothing is
   handed off. Whether the item is done depends only on the responses of
   the safety loop.
+- The main loop is the one worker of the procedures. Its queue holds, in
+  order, the responses that the safety loop hands off, the items run by
+  name (`/run`, `chimera-supervisor run`, `Supervisor.run_action`) and the
+  event hooks. On each turn it runs every job on the queue, one at a time,
+  and then its cycle. `run_action` only queues the item and returns at
+  once, True when the item exists. The main loop broadcasts
+  `'<item>' finished.` or `'<item>' FAILED.` when the responses end. No
+  job is refused because the loop is busy; it waits on the queue.
+- The main engine runs each response on a thread of its own and waits for
+  it at most `response_deadline` seconds (default 900), or the `timeout`
+  of the response and one minute when that is longer (`run_script`,
+  `ask_operator`). A response that passes its deadline fails, and the
+  failure is logged and broadcast, so the item retries with its backoff
+  and the loop goes on with the next response. Python cannot stop the
+  thread: it runs on in the background, and its end is only logged. Until
+  it ends, the same response fails at once, so a hung response never runs
+  twice. The safety engine runs its responses on the safety loop itself,
+  with no deadline.
 - Each engine keeps the retries and the unknown results of its own items,
   so each item has one backoff, on one thread.
 - The two loops write the state store from two threads. Each flag method

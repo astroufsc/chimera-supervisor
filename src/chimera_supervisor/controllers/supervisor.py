@@ -16,6 +16,7 @@ import logging.handlers
 import os
 import queue
 import threading
+from collections.abc import Callable
 
 from chimera.controllers.scheduler.states import State as SchedState
 from chimera.controllers.scheduler.status import SchedulerStatus
@@ -112,6 +113,10 @@ class Supervisor(ChimeraObject):
         # safety_period seconds, with reads bound by safety_read_timeout
         "safety_period": 10.0,
         "safety_read_timeout": 5.0,
+        # the main loop waits at most this long for one response (seconds);
+        # a response with a longer timeout of its own gets that timeout and
+        # one more minute
+        "response_deadline": 900.0,
     }
 
     def __init__(self):
@@ -126,17 +131,15 @@ class Supervisor(ChimeraObject):
         self._running = True
         # set when the main loop must run a cycle of its engine
         self._trigger = threading.Event()
-        # RLock, not Lock: run_action() takes it, and a checklist response
-        # may itself call back into run_action through ctx.run_action while
-        # the cycle already holds it (same thread -> must be reentrant).
+        # held by the main loop while it runs a job or a cycle, so that a
+        # reload does not change the items or the context in the middle of one
         self._cycle_lock = threading.RLock()
         # held by a safety cycle, so that a reload does not change the items
         # or the context of the safety engine in the middle of one
         self._safety_lock = threading.Lock()
-        # (item, responses) that the safety engine handed to the main loop
-        self._handed_off: queue.SimpleQueue[tuple[ChecklistItem, list[Action]]] = (
-            queue.SimpleQueue()
-        )
+        # the jobs of the main loop, in their order: the responses that the
+        # safety engine hands off, the items run by name and the event hooks
+        self._jobs: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
         self._main_loop: Loop | None = None
         self._safety_loop: Loop | None = None
 
@@ -194,6 +197,7 @@ class Supervisor(ChimeraObject):
             ),
             log=self.log,
             safety=False,
+            response_deadline=float(self["response_deadline"]),
         )
         self._setup_loops()
         self.reload_checklist()
@@ -279,9 +283,9 @@ class Supervisor(ChimeraObject):
         )
 
     def _main_cycle(self):
-        """One turn of the main loop: the responses that the safety loop
-        handed off, then a cycle of the main engine when one is due."""
-        self._run_handed_off()
+        """One turn of the main loop: the jobs on its queue, in order, then
+        a cycle of the main engine when one is due."""
+        self._run_jobs()
         if not self._trigger.is_set():
             return
         self._trigger.clear()
@@ -305,25 +309,29 @@ class Supervisor(ChimeraObject):
                 self.log.info("safety cycle aborted")
 
     def _hand_off(self, item: ChecklistItem, responses: list[Action]) -> None:
-        """Give the main loop the responses of a safety item that the safety
-        loop does not run itself; the main loop runs them before its next
-        cycle."""
+        """Queue the responses of a safety item that the safety loop does
+        not run itself, for the main loop."""
         self.log.info(
             "[%s] %s handed to the main loop",
             item.name,
             ", ".join(response.kind for response in responses),
         )
-        self._handed_off.put((item, responses))
+        self._queue(lambda: self.engine.run_responses(item, responses))
+
+    def _queue(self, job: Callable[[], None]) -> None:
+        """Put a job on the queue of the main loop, and wake it."""
+        self._jobs.put(job)
         self._main_loop.wake()
 
-    def _run_handed_off(self):
+    def _run_jobs(self):
+        """Run the jobs on the queue, one at a time, until it is empty."""
         while True:
             try:
-                item, responses = self._handed_off.get_nowait()
+                job = self._jobs.get_nowait()
             except queue.Empty:
                 return
             with self._cycle_lock:
-                self.engine.run_responses(item, responses)
+                job()
 
     # ------------------------------------------------------------------
     # wiring
@@ -563,34 +571,28 @@ class Supervisor(ChimeraObject):
         self.log.info(message)
         return message
 
-    #: how long an operator command waits for the current checklist cycle
-    #: before answering "busy" (a cycle can legitimately take proxy_timeout)
-    _OPERATOR_LOCK_WAIT = 30.0
-
     def run_action(self, name: str) -> bool:
-        """Run an item's responses immediately (skips its conditions).
-
-        Serialised against the checklist cycle: this is reachable from the
-        Telegram thread, from _run_hook threads and from the CLI over the
-        bus, none of which held _cycle_lock, so `/run park_telescope` could
-        drive the same telescope and dome proxies as a concurrent
-        open_dome_at_sunset — or run while reload_checklist was swapping
-        engine.items and engine.ctx underneath it.
-
-        The wait is BOUNDED: an operator command that cannot get in says so
-        instead of hanging the bot behind a slow cycle.
-        """
-        if not self._cycle_lock.acquire(timeout=self._OPERATOR_LOCK_WAIT):
-            self.log.warning(
-                "run_action(%r): checklist cycle still busy after %.0f s; refusing",
-                name,
-                self._OPERATOR_LOCK_WAIT,
-            )
+        """Queue an item's responses for the main loop (its conditions are
+        skipped) and return at once: True when the item exists.  The main
+        loop runs them after the jobs before them, and broadcasts whether
+        they succeeded."""
+        if self.engine.item(name) is None:
+            self.log.warning("run_action: no item named %r", name)
             return False
+        self.log.info("run_action(%r): queued for the main loop", name)
+        self._queue(lambda: self._run_item(name, report=True))
+        return True
+
+    def _run_item(self, name: str, report: bool) -> None:
+        """Run an item's responses on the main loop; with ``report``,
+        broadcast whether they succeeded."""
+        ok = self.engine.run_action(name)
+        if not report:
+            return
         try:
-            return self.engine.run_action(name)
-        finally:
-            self._cycle_lock.release()
+            self.notifier.broadcast(f"{name!r} {'finished' if ok else 'FAILED'}.")
+        except Exception:
+            self.log.exception("could not broadcast the result of %r", name)
 
     def items(self) -> list[str]:
         return [item.name for item in self.engine.items]
@@ -702,12 +704,11 @@ class Supervisor(ChimeraObject):
         self._set_flag_safe("telescope", Flag.OPERATING)
 
     def _run_hook(self, name: str):
-        """Run an event-hook item on its own thread.  Event watchers execute
+        """Queue an event-hook item for the main loop.  Event watchers execute
         on the bus dispatch pool; running responses (which issue further bus
         requests) inline there can exhaust the pool and deadlock the bus."""
-        threading.Thread(
-            target=self.run_action, args=(name,), name=f"hook-{name}", daemon=True
-        ).start()
+        self.log.info("hook %r: queued for the main loop", name)
+        self._queue(lambda: self._run_item(name, report=False))
 
     def _watch_tracking_stopped(self, status):
         # status OK is deliberately NOT broadcast: the scheduler stops

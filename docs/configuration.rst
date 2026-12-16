@@ -57,6 +57,9 @@ Semantics
   reload message counts them. ``docs/DESIGN.md`` has the details.
 * Items without ``conditions`` never run automatically; trigger them with
   ``chimera-supervisor run <item>`` or Telegram ``/run <item>`` / ``/list``.
+  Both answer "started" at once, and the supervisor broadcasts
+  ``'<item>' finished.`` or ``'<item>' FAILED.`` when the responses end
+  (see `The safety loop`_ below).
 * ``menu: false`` keeps such an item runnable by name but off the ``/list``
   button menu — for recovery escape hatches and one-off tools that would
   otherwise bury the procedures an operator actually needs at night.
@@ -95,9 +98,23 @@ never delays them. Two controller keys set it:
 The safety loop runs the ``dome``, ``telescope``, ``stop_all``, ``lock``
 and ``notify`` responses of a safety item. It gives the other responses
 (``send_photo``, ``run_script``, ``fan``, ``set_flag`` and the rest) to the
-main loop, which runs them in their order before its next cycle. With
-``on_error: abort``, a failed response stops the list, and the other
-responses do not run.
+main loop. With ``on_error: abort``, a failed response stops the list,
+and the other responses do not run.
+
+The main loop runs the other items, and it is the one worker of the
+procedures: the responses that the safety loop gives it, the items run
+with ``/run`` or ``chimera-supervisor run`` and the event hooks wait on
+its queue and run one at a time, in their order, before its next cycle.
+Nothing on the queue is dropped while the loop is busy. One controller key
+bounds each response there:
+
+* ``response_deadline`` (seconds, default 900): the main loop waits this
+  long for one response, or the response's own ``timeout`` and one more
+  minute when that is longer (``run_script``, ``ask_operator``). A
+  response that passes its deadline fails (the item retries after its
+  backoff), the failure is broadcast, and the loop goes on. The response
+  cannot be stopped: it runs on in the background, and until it ends the
+  same response fails at once instead of starting again.
 
 Weather data
 ------------
@@ -320,7 +337,7 @@ Event hooks
 -----------
 
 Two item names are special — if defined, their responses run when the
-matching chimera event arrives:
+matching chimera event arrives, on the queue of the main loop:
 
 * ``on_scheduler_error`` — the scheduler finished a program with an ERROR
   status.

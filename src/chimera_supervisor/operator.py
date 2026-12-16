@@ -111,8 +111,11 @@ class OperatorCommands:
         return self._run(name)
 
     def _run(self, name: str) -> Reply:
-        ok = self._supervisor.run_action(name)
-        return Reply(f"{name!r} {'finished' if ok else 'FAILED'}.")
+        # run_action only queues the item; the supervisor broadcasts the
+        # result when its responses end
+        if self._supervisor.run_action(name):
+            return Reply(f"{name!r} started; the result follows when it ends.")
+        return Reply(f"{name!r} could not be started.")
 
     def _cmd_info(self, args: list[str]) -> Reply:
         return Reply(self._supervisor.status_summary())

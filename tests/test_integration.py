@@ -86,8 +86,12 @@ def test_supervisor_over_the_bus(observatory):
     assert proxy.safety_items() == []
     assert "telescope: unset" in proxy.status_summary()
 
-    # manual procedure over RPC: parks the fake telescope, flag goes close
+    # manual procedure over RPC: queued on the main loop, it parks the fake
+    # telescope, and the flag goes close
     assert proxy.run_action("park_it") is True
+    deadline = time.monotonic() + 10
+    while proxy.get_flag("telescope") != "close" and time.monotonic() < deadline:
+        time.sleep(0.05)
     assert proxy.get_flag("telescope") == "close"
 
     # named locks over RPC

@@ -242,8 +242,9 @@ def cmd_items(args) -> int:
 
 def cmd_run(args) -> int:
     def call(proxy):
+        # the supervisor queues the item and broadcasts its result later
         ok = proxy.run_action(args.item)
-        print(f"{args.item}: {'done' if ok else 'FAILED'}")
+        print(f"{args.item}: {'started' if ok else 'no such item'}")
         return 0 if ok else 1
 
     return _online(args, call)
@@ -351,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name, help=doc)
         p.set_defaults(func=func)
 
-    p = sub.add_parser("run", help="run an item's responses now")
+    p = sub.add_parser("run", help="start an item's responses; the result is broadcast")
     p.add_argument("item")
     p.set_defaults(func=cmd_run)
 

@@ -703,3 +703,25 @@ def test_nothing_is_handed_off_after_an_abort():
     engine.run_cycle()
     assert handed == []
     assert ctx.notifier.messages[-1].startswith("[close] a response failed")
+
+
+def test_a_response_with_a_longer_timeout_of_its_own_gets_a_longer_deadline():
+    engine, _ = make_engine(
+        """
+procedure:
+  responses:
+    - action: run_script
+      path: make_queue
+      timeout: 20m
+    - action: run_script
+      path: check
+      timeout: 30s
+    - action: notify
+      message: done
+"""
+    )
+    engine.response_deadline = 900.0
+    long_script, short_script, notify = engine.item("procedure").responses
+    assert engine.deadline(long_script) == 20 * 60 + 60
+    assert engine.deadline(short_script) == 900.0
+    assert engine.deadline(notify) == 900.0
