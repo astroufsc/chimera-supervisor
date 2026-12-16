@@ -99,7 +99,7 @@ def observatory(tmp_path):
         supervisor = Supervisor()
         supervisor["checklist_dir"] = str(tmp_path)
         supervisor["safety_period"] = 0.02
-        supervisor._heartbeat_path = str(tmp_path / "supervisor_heartbeat")
+        supervisor["heartbeat_file"] = str(tmp_path / "supervisor_heartbeat")
         supervisor.store = StateStore(":memory:")
         supervisor.notifier = ThreadNotifier()
         supervisor._locations = {
@@ -403,3 +403,28 @@ open_dome:
         dome.release.set()
     assert wait_for(lambda: dome.calls == ["open_slit", "close_slit"])
     assert wait_for(lambda: "'open_dome' finished." in supervisor.notifier.messages)
+
+
+def test_each_loop_writes_its_heartbeat(observatory, tmp_path):
+    observatory(CLOSE_ON_RAIN).wakeup()
+    for loop in ("safety", "main"):
+        heartbeat = tmp_path / f"supervisor_heartbeat.{loop}"
+        assert wait_for(heartbeat.exists)
+        assert wait_for(lambda: int(heartbeat.read_text().split()[1]) >= 1)
+
+
+def test_the_main_heartbeat_gives_the_deadline_of_the_response_that_runs(
+    observatory, tmp_path
+):
+    supervisor = observatory(SLOW_PROCEDURE)
+    fan = observatory.instruments["/Fan/slow"]
+    heartbeat = tmp_path / "supervisor_heartbeat.main"
+
+    supervisor.run_action("slow_procedure")
+    assert fan.entered.wait(3)
+    # the time that the response started, the good cycles, the deadline
+    assert len(heartbeat.read_text().split()) == 3
+    assert heartbeat.read_text().split()[2] == "5"
+
+    fan.release.set()
+    assert wait_for(lambda: len(heartbeat.read_text().split()) == 2)

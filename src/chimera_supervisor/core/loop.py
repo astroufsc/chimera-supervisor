@@ -8,7 +8,9 @@ safety items every ``safety_period`` seconds, and the main loop, which
 evaluates the other items when the controller asks for a cycle.
 """
 
+import datetime
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -22,6 +24,9 @@ class Loop:
     :meth:`wake`.  The loop logs when it starts and when it stops.  An
     exception that escapes ``cycle()`` is logged; the first one of a series
     is broadcast, and the loop starts again after ``restart_delay`` seconds.
+
+    With a ``heartbeat`` path, the loop rewrites that file after each cycle
+    that ends without an exception (see :meth:`beat`).
     """
 
     def __init__(
@@ -32,6 +37,7 @@ class Loop:
         broadcast: Callable[[str], None],
         period: float | None = None,
         restart_delay: float = 10.0,
+        heartbeat: str | None = None,
     ):
         self.name = name
         self.cycle = cycle
@@ -39,11 +45,16 @@ class Loop:
         self.broadcast = broadcast
         self.period = period
         self.restart_delay = restart_delay
+        self.heartbeat = heartbeat
         self.thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._wake = threading.Event()
         #: the error of the last crash, until a cycle ends without one
         self._crash: str | None = None
+        #: the cycles that ended without an exception
+        self._cycles = 0
+        #: the error of the last heartbeat that could not be written
+        self._beat_error: str | None = None
 
     def start(self) -> None:
         """Start the thread, unless it runs already."""
@@ -86,10 +97,46 @@ class Loop:
                 self._crashed(e)
                 self._stop.wait(self.restart_delay)
                 continue
+            self._cycles += 1
+            self.beat()
             if self._crash is not None:
                 self._crash = None
                 self.log.info("%s loop runs again", self.name)
         self.log.info("%s loop stopped", self.name)
+
+    def beat(self, busy: float | None = None) -> None:
+        """Rewrite the heartbeat file with one line: the host's UTC time and
+        the number of cycles that ended without an exception.  ``busy`` adds
+        a third field: the seconds that the work that starts now may take,
+        so that a check outside chimera can allow for them.
+
+        The line goes to a temporary file that is renamed over the old one,
+        so a reader never sees half a line.  A write that fails is logged
+        once, until a write works again."""
+        if self.heartbeat is None:
+            return
+        now = datetime.datetime.now(datetime.UTC)
+        line = f"{now:%Y-%m-%dT%H:%M:%SZ} {self._cycles}"
+        if busy is not None:
+            line += f" {busy:g}"
+        temporary = f"{self.heartbeat}.tmp"
+        try:
+            with open(temporary, "w") as heartbeat:
+                heartbeat.write(line + "\n")
+            os.replace(temporary, self.heartbeat)
+        except OSError as e:
+            if self._beat_error != str(e):
+                self._beat_error = str(e)
+                self.log.error(
+                    "%s loop: could not write the heartbeat %s: %s",
+                    self.name,
+                    self.heartbeat,
+                    e,
+                )
+            return
+        if self._beat_error is not None:
+            self._beat_error = None
+            self.log.info("%s loop: the heartbeat is written again", self.name)
 
     def _crashed(self, error: Exception) -> None:
         self.log.exception(

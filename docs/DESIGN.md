@@ -163,8 +163,9 @@ site, telescope, camera, dome, scheduler, robobs, weatherstations   (locations; 
 fans:                    (was implicit in DomeAction parameters; optional list for discovery)
 checklist_dir:           NEW  directory of checklist YAMLs
 state_db:                NEW  path of runtime-state sqlite (default ~/.chimera/supervisor_state.db)
-heartbeat_file:          NEW  rewritten after each engine cycle (default: supervisor_heartbeat
-                              next to state_db; docs/configuration.rst "Heartbeat")
+heartbeat_file:          NEW  each loop rewrites <heartbeat_file>.safety or .main after each
+                              cycle (default: supervisor_heartbeat next to state_db;
+                              docs/configuration.rst "Heartbeat")
 telegram_token:          was telegram-token
 telegram_broadcast_ids:  was telegram-broascast-ids (typo fixed)
 telegram_listen_ids:     was telegram-listen-ids
@@ -359,6 +360,13 @@ that takes long never delays a safety item.
 - Each loop logs when it starts and when it stops. An exception that
   escapes a cycle is logged, the first one of a series is broadcast, and
   the loop starts again after 10 s. `stop_checklist` pauses both loops.
+- After each cycle that ends without an exception, a loop rewrites its
+  heartbeat file, `<heartbeat_file>.safety` or `<heartbeat_file>.main`
+  (`Loop.beat`), so that a check outside chimera finds a loop that died
+  or hangs. Before each response with a deadline, the main engine calls
+  `response_started`, and the main loop writes the deadline into its line,
+  so that the check allows for a long response and still sees one that
+  runs past its deadline.
 
 ### The snapshot
 

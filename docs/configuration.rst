@@ -353,18 +353,33 @@ matching chimera event arrives, on the queue of the main loop:
 Heartbeat
 ---------
 
-After each checklist cycle the Supervisor controller rewrites its heartbeat
-file with one line, the host's UTC time and the number of the cycle since
-the start::
+Each loop of the Supervisor controller writes a heartbeat file of its own.
+The names are the key ``heartbeat_file`` with the name of the loop added:
 
-    YYYY-MM-DDTHH:MM:SSZ CYCLE
+* ``<heartbeat_file>.safety``: the safety loop, after each safety cycle
+  (every ``safety_period`` seconds).
+* ``<heartbeat_file>.main``: the main loop, after each of its turns, at
+  least on each ``control()`` tick (every ``1 / freq`` seconds).
+
+After each cycle that ends without an exception, a loop rewrites its file
+with one line, the host's UTC time and the number of such cycles since the
+start::
+
+    YYYY-MM-DDTHH:MM:SSZ CYCLES
+
+While a response runs on the main loop, its file has the time that the
+response started and a third field, the deadline of that response in
+seconds (see ``response_deadline``)::
+
+    YYYY-MM-DDTHH:MM:SSZ CYCLES DEADLINE
 
 The file is written to a temporary file and renamed, so a reader never sees
-half a line. A check outside chimera, for example a systemd timer, reads the
-time and alerts when it is older than a few cycle periods (``1 / freq``
-seconds each): then the engine loop has died or hangs. A cycle that fails
-still writes the heartbeat. While the checklist is stopped
-(``chimera-supervisor stop``) no cycle runs, so the heartbeat gets old.
+half a line. A check outside chimera, for example a systemd timer, reads
+each file and alerts when its time is older than three periods of its loop,
+and the DEADLINE when the line has one: then the loop has died or hangs. A
+cycle that raises writes nothing. While the checklist is stopped
+(``chimera-supervisor stop``) the loops still run and write their files,
+but their engines skip the items.
 
 The path is a key of the controller in the chimera configuration::
 
@@ -373,5 +388,5 @@ The path is a key of the controller in the chimera configuration::
       state_db: /home/chimera/state/supervisor_state.db
       heartbeat_file: /home/chimera/state/supervisor_heartbeat
 
-Without ``heartbeat_file`` the file is ``supervisor_heartbeat`` in the
-directory of ``state_db``.
+Without ``heartbeat_file`` the files are ``supervisor_heartbeat.safety``
+and ``supervisor_heartbeat.main`` in the directory of ``state_db``.

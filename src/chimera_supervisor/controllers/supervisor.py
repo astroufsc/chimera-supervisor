@@ -91,8 +91,8 @@ class Supervisor(ChimeraObject):
         "checklist_dir": os.path.join(SYSTEM_CONFIG_DIRECTORY, "supervisor"),
         # runtime state (flags, lock keys, item status)
         "state_db": os.path.join(SYSTEM_CONFIG_DIRECTORY, "supervisor_state.db"),
-        # rewritten after each engine cycle; None: supervisor_heartbeat in
-        # the directory of state_db
+        # each loop rewrites <heartbeat_file>.<loop> after each cycle; None:
+        # supervisor_heartbeat in the directory of state_db
         "heartbeat_file": None,
         "telegram_token": None,
         "telegram_broadcast_ids": None,  # chat ids: YAML list or comma-separated
@@ -149,8 +149,6 @@ class Supervisor(ChimeraObject):
         self._commands = CommandLock()
         self._main_loop: Loop | None = None
         self._safety_loop: Loop | None = None
-        self._heartbeat_path = ""
-        self._cycles = 0
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -168,7 +166,6 @@ class Supervisor(ChimeraObject):
 
         self._setup_logger()
         self.store = StateStore(self["state_db"])
-        self._heartbeat_path = self._heartbeat_file()
 
         for role in _ROLES:
             if self[role] is None:
@@ -283,14 +280,25 @@ class Supervisor(ChimeraObject):
             safety=True,
             hand_off=self._hand_off,
         )
-        self._main_loop = Loop("main", self._main_cycle, self.log, self.broadcast)
+        heartbeat = self._heartbeat_file()
+        self._main_loop = Loop(
+            "main",
+            self._main_cycle,
+            self.log,
+            self.broadcast,
+            heartbeat=f"{heartbeat}.main",
+        )
         self._safety_loop = Loop(
             "safety",
             self._safety_cycle,
             self.log,
             self.broadcast,
             period=float(self["safety_period"]),
+            heartbeat=f"{heartbeat}.safety",
         )
+        # while a response runs, the heartbeat of the main loop gives its
+        # deadline, so that a long response does not look like a hang
+        self.engine.response_started = self._main_loop.beat
 
     def _main_cycle(self):
         """One turn of the main loop: the jobs on its queue, in order, then
@@ -306,8 +314,6 @@ class Supervisor(ChimeraObject):
                 self.engine.run_cycle()
             except CheckAbortedError:
                 self.log.info("checklist cycle aborted")
-            finally:
-                self._write_heartbeat()
 
     def _safety_cycle(self):
         """One cycle of the safety engine: its snapshot, then the safety
@@ -346,28 +352,13 @@ class Supervisor(ChimeraObject):
                 job()
 
     def _heartbeat_file(self) -> str:
+        """The path that the names of the heartbeat files of the loops
+        start with."""
         configured = self["heartbeat_file"]
         if configured:
             return os.path.expanduser(str(configured))
         state_dir = os.path.dirname(os.path.expanduser(str(self["state_db"])))
         return os.path.join(state_dir, "supervisor_heartbeat")
-
-    def _write_heartbeat(self) -> None:
-        """Write one line, the host's UTC time and the cycle number.
-
-        A check outside chimera reads its age, so a loop that died or hangs
-        is found.  The line goes to a temporary file that is renamed over the
-        old one, so a reader never sees half a line.
-        """
-        self._cycles += 1
-        now = datetime.datetime.now(datetime.UTC)
-        temporary = f"{self._heartbeat_path}.tmp"
-        try:
-            with open(temporary, "w") as heartbeat:
-                heartbeat.write(f"{now:%Y-%m-%dT%H:%M:%SZ} {self._cycles}\n")
-            os.replace(temporary, self._heartbeat_path)
-        except OSError:
-            self.log.exception("could not write the heartbeat %s", self._heartbeat_path)
 
     # ------------------------------------------------------------------
     # wiring

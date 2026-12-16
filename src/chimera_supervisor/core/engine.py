@@ -104,6 +104,9 @@ class Engine:
     #: when set, each response runs on a thread of its own, and
     #: :meth:`run_responses` waits for it at most :meth:`deadline` seconds
     response_deadline: float | None = None
+    #: called with the deadline of each response that runs with one, before
+    #: it starts; the controller writes it into the heartbeat of the main loop
+    response_started: Callable[[float], None] | None = None
 
     def __post_init__(self) -> None:
         self.items: list[ChecklistItem] = []
@@ -397,6 +400,7 @@ class Engine:
             raise ActionError("an earlier run passed its deadline and still runs")
         ctx, deadline, started = self.ctx, self.deadline(response), time.monotonic()
         errors: list[BaseException] = []
+        self._notify(self.response_started, deadline)
 
         def run() -> None:
             try:
