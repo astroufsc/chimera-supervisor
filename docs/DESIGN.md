@@ -23,6 +23,7 @@ src/chimera_supervisor/
 │   ├── conditions.py      # condition catalog (one class per condition, registry)
 │   ├── actions.py         # action catalog (one class per action, registry)
 │   ├── engine.py          # checklist engine: evaluate conditions, fire actions
+│   ├── loop.py            # Loop: the thread of the safety loop and of the main loop
 │   ├── checklist.py       # ChecklistItem dataclass + load/validate from YAML
 │   ├── legacy.py          # legacy (mode-number) format reader + converter
 │   ├── flags.py           # InstrumentOperationFlag & friends (stdlib enums)
@@ -173,6 +174,8 @@ max_weather_age:         was max_mins (minutes)
 weather_quantities:      NEW  station name or location -> the quantities taken from it
 proxy_timeout:           NEW  bound on each call through the command proxies (s, default 300)
 read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
+safety_period:           NEW  time between two cycles of the safety loop (s, default 10)
+safety_read_timeout:     NEW  bound on the reads of the safety snapshot (s, default 5)
 ```
 
 ## Repository split
@@ -237,7 +240,8 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
   of the files: the files sorted by name, and the items in file order. So
   a procedure that takes long never delays a safety item of the same
   cycle. The commands (`/list`, `chimera-supervisor items`) still list the
-  items in file order.
+  items in file order. The controller runs the two groups on two loops
+  (see "The safety loop" below).
 - A condition gives pass, fail or unknown. A condition that raises gives
   unknown, with the exception in its message. Missing weather data makes a
   weather condition unknown (see `docs/configuration.rst`).
@@ -285,6 +289,41 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
   under the store's lock and in one sqlite transaction. The engine and the
   event watchers write flags from different threads, and a write that
   decides from a read must not let another writer run in between.
+
+### The safety loop
+
+The controller runs two engines over the same items and the same state
+store, each on a thread of its own (`core/loop.py`), so that a procedure
+that takes long never delays a safety item.
+
+- The safety loop runs `Supervisor.safety_engine` (`Engine(safety=True)`)
+  every `safety_period` seconds (default 10). It evaluates only the safety
+  items. The main loop runs `Supervisor.engine` (`Engine(safety=False)`)
+  on each `control()` tick and on `wakeup`. It evaluates the other items.
+- The safety engine has a context of its own: the command proxies, the
+  flags and the notifier of the main context, and a site and reader
+  proxies of its own with `safety_read_timeout` (default 5 s). Its
+  snapshot reads the time, the domes and the weather stations, and the
+  telescopes only when a safety item has a `telescope` condition. The flag
+  conditions read the state store, not the bus.
+- The safety loop runs only the `dome`, `telescope`, `stop_all`, `lock`
+  and `notify` responses of a safety item (`SAFETY_RESPONSES` in
+  `core/engine.py`). The engine hands the other responses, such as
+  `send_photo` and `run_script`, to `Supervisor._hand_off` after them. The
+  main loop runs them, in order, before its next cycle. With
+  `on_error: abort`, a failed response stops the list and nothing is
+  handed off. Whether the item is done depends only on the responses of
+  the safety loop.
+- Each engine keeps the retries and the unknown results of its own items,
+  so each item has one backoff, on one thread.
+- The two loops write the state store from two threads. Each flag method
+  runs as one transaction, so the safety loop can lock a key while the
+  main loop releases another key of the same instrument.
+- A reload waits for the cycle of each loop to end, and then gives both
+  engines the new items and new contexts.
+- Each loop logs when it starts and when it stops. An exception that
+  escapes a cycle is logged, the first one of a series is broadcast, and
+  the loop starts again after 10 s. `stop_checklist` pauses both loops.
 
 ### The snapshot
 

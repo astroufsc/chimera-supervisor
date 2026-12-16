@@ -649,3 +649,57 @@ close:
     tries = failing_close(ctx)
     assert cycles_with_tries(engine, ctx, tries, 2, seconds=10) == [1, 2]
     assert ctx.flags.item_status("close") is None
+
+
+def test_an_engine_can_run_only_the_safety_items_or_only_the_others():
+    engine, ctx = make_engine(notify_item("queue") + notify_item("close", safety=True))
+    engine.safety = True
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["close"]
+    engine.safety = False
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["close", "queue"]
+
+
+SAFETY_CLOSE_WITH_PHOTO = """
+close:
+  safety: true
+  on_error: {on_error}
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: run_script
+      path: /bin/true
+    - action: dome
+      do: close_slit
+    - action: send_photo
+      url: http://camera/dome.jpg
+    - action: notify
+      message: closed
+"""
+
+
+def test_a_hand_off_takes_the_responses_that_can_take_long():
+    engine, ctx = make_engine(SAFETY_CLOSE_WITH_PHOTO.format(on_error="continue"))
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(
+        (item.name, [r.kind for r in responses])
+    )
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert ctx.domes[0].calls == ["close_slit"]
+    assert ctx.notifier.messages[-1] == "closed"
+    assert ctx.notifier.photos == []
+    assert handed == [("close", ["run_script", "send_photo"])]
+
+
+def test_nothing_is_handed_off_after_an_abort():
+    engine, ctx = make_engine(SAFETY_CLOSE_WITH_PHOTO.format(on_error="abort"))
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(responses)
+    failing_close(ctx)
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert handed == []
+    assert ctx.notifier.messages[-1].startswith("[close] a response failed")

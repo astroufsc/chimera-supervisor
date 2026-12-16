@@ -50,8 +50,8 @@ Semantics
 * ``safety`` must be ``true`` or ``false``; any other value is a load
   error. An item with ``safety: true`` counts an unknown result as a pass,
   and it fires the first time that its conditions hold, also with no stored
-  status. Each cycle runs the safety items before the other items, whatever
-  file they are in, and keeps the file order within each group.
+  status. The safety items run on a loop of their own, apart from the
+  other items (see `The safety loop`_ below).
   ``chimera-supervisor validate`` gives the number of these items in each
   file, ``chimera-supervisor items`` marks them ``[safety]``, and the
   reload message counts them. ``docs/DESIGN.md`` has the details.
@@ -78,6 +78,26 @@ logged once when it starts or changes. Commands keep ``proxy_timeout``
 The ``dome``, ``telescope`` and weather conditions compare the values of
 this snapshot and call no instrument. A value that is unknown makes the
 condition unknown, with the reason of the failed read.
+
+The safety loop
+---------------
+
+The safety items run on a thread of their own, so that a slow procedure
+never delays them. Two controller keys set it:
+
+* ``safety_period`` (seconds, default 10): a safety cycle starts this
+  often, or at once when the cycle before it took longer.
+* ``safety_read_timeout`` (seconds, default 5): the bound on the reads of
+  the safety snapshot. It reads the time, the domes and the weather
+  stations, and the telescopes when a safety item has a ``telescope``
+  condition. The flag conditions read the state store.
+
+The safety loop runs the ``dome``, ``telescope``, ``stop_all``, ``lock``
+and ``notify`` responses of a safety item. It gives the other responses
+(``send_photo``, ``run_script``, ``fan``, ``set_flag`` and the rest) to the
+main loop, which runs them in their order before its next cycle. With
+``on_error: abort``, a failed response stops the list, and the other
+responses do not run.
 
 Weather data
 ------------

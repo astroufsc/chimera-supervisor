@@ -32,6 +32,11 @@ RETRY_CYCLES = (1, 2, 4, 8)
 #: the longest wait between two tries, whatever the cycle period
 RETRY_MAX_WAIT = datetime.timedelta(minutes=10)
 
+#: the responses that an engine with a ``hand_off`` runs itself; it hands
+#: the other responses of an item (photos, scripts, fans, ...) to
+#: ``hand_off``, because they can take long
+SAFETY_RESPONSES = frozenset({"dome", "telescope", "stop_all", "lock", "notify"})
+
 
 @dataclass
 class Observer:
@@ -83,6 +88,12 @@ class Engine:
     store: StateStore
     observer: Observer = field(default_factory=Observer)
     log: logging.Logger = field(default_factory=lambda: logging.getLogger(__name__))
+    #: the items that a cycle evaluates: all of them (None), only the safety
+    #: items (True) or only the other items (False)
+    safety: bool | None = None
+    #: when set, :meth:`run_responses` runs only the SAFETY_RESPONSES of an
+    #: item, and then calls ``hand_off(item, others)`` with the others
+    hand_off: Callable[[ChecklistItem, list[Action]], None] | None = None
 
     def __post_init__(self) -> None:
         self.items: list[ChecklistItem] = []
@@ -135,8 +146,12 @@ class Engine:
     def cycle_order(self) -> list[ChecklistItem]:
         """The items in the order that a cycle evaluates them: the safety
         items first, then the others, each group in the order of the files,
-        so that no procedure runs before a safety item."""
-        return sorted(self.items, key=lambda item: not item.safety)
+        so that no procedure runs before a safety item.  ``safety`` keeps
+        only one of the two groups."""
+        items = sorted(self.items, key=lambda item: not item.safety)
+        if self.safety is None:
+            return items
+        return [item for item in items if item.safety == self.safety]
 
     def run_cycle(self) -> None:
         """Take the snapshot, then evaluate every active automatic item once,
@@ -302,11 +317,22 @@ class Engine:
             RETRY_MAX_WAIT,
         )
 
-    def run_responses(self, item: ChecklistItem) -> bool:
-        """Run an item's responses, honoring its ``on_error`` policy.
-        Returns True when every response succeeded."""
+    def run_responses(
+        self, item: ChecklistItem, responses: list[Action] | None = None
+    ) -> bool:
+        """Run an item's responses (or ``responses``, some of them), honoring
+        its ``on_error`` policy.  With a ``hand_off``, the responses not in
+        SAFETY_RESPONSES go to it after the others, unless ``on_error: abort``
+        stopped the list.  Returns True when every response run here
+        succeeded."""
+        if responses is None:
+            responses = item.responses
+        later: list[Action] = []
+        if self.hand_off is not None:
+            later = [r for r in responses if r.kind not in SAFETY_RESPONSES]
+            responses = [r for r in responses if r.kind in SAFETY_RESPONSES]
         all_ok = True
-        for response in item.responses:
+        for response in responses:
             self._notify(self.observer.response_begin, item, response)
             ok = True
             try:
@@ -326,7 +352,12 @@ class Engine:
                     self.log.info(
                         "[%s] on_error: abort — stopping response list", item.name
                     )
-                    break
+                    return False
+        if later:
+            try:
+                self.hand_off(item, later)
+            except Exception:
+                self.log.exception("[%s] could not hand off responses", item.name)
         return all_ok
 
     def run_action(self, name: str) -> bool:
