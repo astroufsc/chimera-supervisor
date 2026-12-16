@@ -5,10 +5,12 @@
 cycle, the reasons of the ``safety:`` section (see core.rules) that hold,
 and the action that they choose.
 
-The controller key ``safety_rules`` says what the rules do: ``off``, or
-``shadow``, which only logs the action.
+The controller key ``safety_rules`` says what the rules do: ``off``;
+``shadow``, which only logs the action; or ``act``, which also closes the
+dome and stops the observing.
 """
 
+import dataclasses
 import datetime
 import logging
 from collections.abc import Sequence
@@ -16,13 +18,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from chimera_supervisor.core import weather
+from chimera_supervisor.core.actions import StopAllAction, _guarded_close
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.durations import format_duration
+from chimera_supervisor.core.engine import RETRY_MAX_WAIT, _Retry
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.rules import Reason, Rules
 
 #: the values of the controller key ``safety_rules``
-MODES = ("off", "shadow")
+MODES = ("off", "shadow", "act")
 
 #: what the rules choose in a cycle: close the dome; keep the dome as it is
 #: and do nothing; stop the observing and keep the dome open; or nothing
@@ -199,11 +203,17 @@ def _slit(ctx: Context) -> str:
 
 
 class Runner:
-    """The rules on the safety loop.  In shadow mode, each cycle chooses an
-    action and only logs it: one line each time that the action, the
-    reasons that hold or the dome's slit change, and each time that a
-    safety item ran, so that the line shows what the items did in the same
-    cycle."""
+    """The rules on the safety loop.  Each cycle chooses an action and logs
+    it: one line each time that the action, the reasons that hold or the
+    dome's slit change, and each time that a safety item ran, so that the
+    line shows what the items did in the same cycle.
+
+    In act mode the rules also act.  When the action becomes ``stop`` or
+    ``close`` they stop the observing, once.  While it is ``close`` they
+    send the close to the domes in each cycle until the slit of every dome
+    reads closed.  After a close that fails, the next try waits 1, 2, 4 and
+    then 8 cycles, and at most RETRY_MAX_WAIT, as a failed item does.
+    """
 
     def __init__(
         self,
@@ -217,6 +227,10 @@ class Runner:
         self.tracker = Tracker(rules, previous.tracker if previous else None)
         self._logged: tuple | None = previous._logged if previous else None
         self._error: str | None = None
+        #: the action of the last cycle in act mode
+        self._acted: str | None = previous._acted if previous else None
+        #: the failure streak of the close
+        self._retry: _Retry | None = previous._retry if previous else None
 
     def cycle(self, ctx: Context, ran: Sequence[str]) -> Decision | None:
         """Run the rules once, after the safety items of the cycle.  ``ran``
@@ -242,4 +256,93 @@ class Runner:
                 slit,
                 ", ".join(ran) or "none",
             )
+        if self.mode == "act":
+            self._act(ctx, decision, slit)
         return decision
+
+    def _act(self, ctx: Context, decision: Decision, slit: str) -> None:
+        action, previous = decision.action, self._acted
+        self._acted = action
+        if action != previous:
+            reasons = "; ".join(decision.texts)
+            _broadcast(ctx, f"safety rules: {action}" + (reasons and f": {reasons}"))
+        if action in (CLOSE, STOP) and previous not in (CLOSE, STOP):
+            StopAllAction().execute(ctx)
+        if action != CLOSE:
+            self._retry = None
+            return
+        if set(slit.split(", ")) == {"closed"}:
+            if self._retry is not None:
+                self._closed_again(ctx)
+            return
+        retry = self._retry
+        now = ctx.snapshot.time if ctx.snapshot else None
+        if retry is not None:
+            retry.waited += 1
+            # without a cycle time (no snapshot) only the cycles count
+            if now is None or retry.last_try is None:
+                due = retry.waited >= retry.wait_cycles()
+            else:
+                due = retry.due(now)
+            if not due:
+                return
+        # the rules announce their close and alert its failures themselves,
+        # so the close broadcasts nothing; it is sent whatever the slit reads
+        quiet = dataclasses.replace(ctx, notifier=None)
+        errors = []
+        for dome in ctx.domes:
+            try:
+                _guarded_close(
+                    quiet, "dome", lambda: True, dome.close_slit, "close dome slit"
+                )
+            except Exception as e:
+                errors.append(e)
+        if errors:
+            self._close_failed(ctx, errors[0], now)
+            return
+        if retry is not None:
+            self._closed_again(ctx)
+
+    def _close_failed(
+        self, ctx: Context, error: Exception, now: datetime.datetime | None
+    ) -> None:
+        """Start or extend the failure streak of the close.  The first
+        failure of a streak is broadcast; the later ones are only logged."""
+        retry = self._retry
+        if retry is None:
+            retry = self._retry = _Retry(last_try=now)
+            _broadcast(
+                ctx,
+                f"safety rules: could not close the dome ({error}); the close "
+                "runs again after a backoff while a reason to close holds",
+            )
+        else:
+            retry.failures += 1
+            retry.waited = 0
+            retry.last_try = now
+        self.log.warning(
+            "safety rules: could not close the dome (%d in a row): %s; next try "
+            "in %d cycle(s), at most %s",
+            retry.failures,
+            error,
+            retry.wait_cycles(),
+            RETRY_MAX_WAIT,
+        )
+
+    def _closed_again(self, ctx: Context) -> None:
+        message = (
+            "safety rules: the close of the dome worked again "
+            f"(failed tries before: {self._retry.failures})"
+        )
+        self._retry = None
+        self.log.info(message)
+        _broadcast(ctx, message)
+
+
+def _broadcast(ctx: Context, message: str) -> None:
+    """Best-effort operator notification."""
+    try:
+        if ctx.notifier is not None:
+            ctx.notifier.broadcast(message)
+    except Exception:
+        ctx.log.exception("safety rules: could not broadcast")

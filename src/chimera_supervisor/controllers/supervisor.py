@@ -113,8 +113,9 @@ class Supervisor(ChimeraObject):
         # safety_period seconds, with reads bound by safety_read_timeout
         "safety_period": 10.0,
         "safety_read_timeout": 5.0,
-        # the rules of the checklist's safety section: off, or shadow (each
-        # safety cycle logs the action that they choose)
+        # the rules of the checklist's safety section: off, shadow (each
+        # safety cycle logs the action that they choose) or act (they also
+        # close the dome and stop the observing)
         "safety_rules": "off",
     }
 

@@ -176,7 +176,7 @@ proxy_timeout:           NEW  bound on each call through the command proxies (s,
 read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
 safety_period:           NEW  time between two cycles of the safety loop (s, default 10)
 safety_read_timeout:     NEW  bound on the reads of the safety snapshot (s, default 5)
-safety_rules:            NEW  the rules of the safety section: off (default) | shadow
+safety_rules:            NEW  the rules of the safety section: off (default) | shadow | act
 ```
 
 ## Repository split
@@ -331,7 +331,7 @@ that takes long never delays a safety item.
 `core/rules.py` reads the `safety:` section of the checklist (one file
 may have it), and `core/safety_rules.py` runs its rules on the safety
 loop, after the safety items of each cycle. The controller key `safety_rules` switches them: `off`
-(default) or `shadow`.
+(default), `shadow` or `act`.
 
 - `Tracker` keeps, for each reason, whether it holds and since when its
   value has been past the reopen limit. A reason starts holding when the
@@ -355,8 +355,21 @@ loop, after the safety items of each cycle. The controller key `safety_rules` sw
   that a safety item ran (`Engine.ran`), so that the log compares the
   rules with the items. An error in the rules is logged once and does not
   stop the safety items.
+- In act mode `Runner` also acts on the safety loop. It broadcasts each
+  change of the action. On the change to `stop` or `close` it runs
+  `stop_all` once. While the action is `close`, it sends the close to
+  every dome in each cycle until the slit of every dome reads closed in
+  the safety snapshot. It calls `_guarded_close` of `core/actions.py`, as
+  `dome: close_slit` does, with the same flag changes, but without the
+  read of the slit before the close: the snapshot has read it, and the
+  close is sent also when that read failed. A close that raises starts a
+  failure streak with the backoff of the items (`RETRY_CYCLES`,
+  `RETRY_MAX_WAIT`): the first failure is broadcast, the later ones are
+  logged, and the try that works after them is broadcast. `keep` does
+  nothing. The rules never open the dome.
 - The state is in memory only. A restart starts each reason as holding,
   so after a restart a reason ends only after `reopen_after` of good data.
+  In act mode a restart with the dome open closes it.
   A reload keeps the state of the reasons whose rule did not change.
 
 ### The snapshot

@@ -322,6 +322,136 @@ def test_an_unknown_safety_rules_mode_does_not_start(tmp_path):
         supervisor_over_fakes(tmp_path, "", "on")
 
 
+class StuckDome(FakeDome):
+    """A dome whose close fails ``failures`` times."""
+
+    def __init__(self, failures):
+        super().__init__()
+        self.slit_open = True
+        self.failures = failures
+
+    def close_slit(self):
+        self.calls.append("close_slit")
+        if self.failures:
+            self.failures -= 1
+            raise TimeoutError("no answer within 300 s")
+        self.slit_open = False
+
+
+def acting(text, dome=None):
+    """Cycles over a runner in act mode."""
+    cycles = Cycles(text)
+    if dome is not None:
+        cycles.ctx.domes = [dome]
+    runner = safety_rules.Runner(cycles.tracker.rules, "act", logging.getLogger("t"))
+    runner.tracker = cycles.tracker
+
+    def cycle(minutes=1.0, slit=True, **values):
+        cycles.run(minutes, slit=slit, **values)
+        return runner.cycle(cycles.ctx, [])
+
+    return cycles.ctx, cycle
+
+
+def test_a_failed_close_runs_again_until_the_dome_reads_closed():
+    dome = StuckDome(failures=3)
+    ctx, cycle = acting("safety:\n  humidity: {close_above: 98}\n", dome)
+    humid = {"humidity": 99.0}
+
+    tries = []
+    for _ in range(9):
+        cycle(**humid)
+        tries.append(len(dome.calls))
+    # the backoff waits 1, 2 and then 4 cycles after the failures
+    # after the fourth try worked, the slit still reads open: the close runs
+    # again in each cycle until it reads closed
+    assert tries == [1, 2, 2, 3, 3, 3, 3, 4, 5]
+    assert dome.failures == 0
+    cycle(slit=False, **humid)
+    assert len(dome.calls) == 5
+
+    assert ctx.notifier.messages[0] == (
+        "safety rules: close: humidity: 99.00 at station 0 above 98"
+    )
+    alerts = [m for m in ctx.notifier.messages if "could not close" in m]
+    assert alerts == [
+        "safety rules: could not close the dome (could not close dome slit: no "
+        "answer within 300 s); the close runs again after a backoff while a "
+        "reason to close holds"
+    ]
+    assert (
+        "safety rules: the close of the dome worked again (failed tries before: 3)"
+        in (ctx.notifier.messages)
+    )
+    # the observing stopped once
+    assert ctx.robobs[0].calls == ["stop"] and ctx.schedulers[0].calls == ["stop"]
+
+
+def test_the_backoff_waits_at_most_ten_minutes():
+    dome = StuckDome(failures=10)
+    _, cycle = acting("safety:\n  humidity: {close_above: 98}\n", dome)
+    for _ in range(8):
+        cycle(humidity=99.0)
+    assert len(dome.calls) == 4
+    # the fifth try would wait 8 cycles, but 10 minutes have passed
+    cycle(10, humidity=99.0)
+    assert len(dome.calls) == 5
+
+
+def test_a_stop_reason_keeps_the_dome_open():
+    ctx, cycle = acting(
+        "safety:\n"
+        "  transparency: {close_below: 30, action: stop}\n"
+        "  wind: {close_above: 16}\n"
+    )
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    cycle()
+    assert ctx.notifier.messages == ["safety rules: open-allowed"]
+    ctx.notifier.messages.clear()
+
+    cycle(transparency=10.0)
+    cycle(transparency=10.0)
+    assert dome.calls == []
+    assert ctx.robobs[0].calls == ["stop"]
+    assert ctx.notifier.messages[0] == (
+        "safety rules: stop: transparency: 10.00 at station 0 below 30"
+    )
+
+    # a reason that closes closes the dome, and the observing is already
+    # stopped
+    cycle(transparency=10.0, wind_speed=20.0)
+    assert dome.calls == ["close_slit"]
+    assert ctx.robobs[0].calls == ["stop"]
+
+
+def test_manual_keeps_the_dome_as_it_is():
+    ctx, cycle = acting("safety:\n  transparency: {close_below: 30, action: stop}\n")
+    ctx.flags.lock("dome", "manual")
+    cycle(transparency=10.0)
+    cycle(transparency=10.0)
+    assert ctx.domes[0].calls == [] and ctx.robobs[0].calls == []
+    assert ctx.notifier.messages == [
+        "safety rules: keep: transparency: 10.00 at station 0 below 30; manual: "
+        "the dome has this lock key"
+    ]
+
+
+def test_act_mode_in_the_safety_cycle(tmp_path):
+    supervisor, instruments = supervisor_over_fakes(
+        tmp_path, "safety:\n  humidity: {close_above: 98}\n", "act"
+    )
+    instruments["/Dome/0"].slit_open = True
+    supervisor._safety_cycle()
+    assert instruments["/Dome/0"].calls == []
+
+    instruments["/Weather/0"].values["humidity"] = 99.0
+    supervisor._safety_cycle()
+    assert instruments["/Dome/0"].calls == ["close_slit"]
+    supervisor._safety_cycle()
+    assert instruments["/Dome/0"].calls == ["close_slit"]
+
+
 def supervisor_over_fakes(tmp_path, document, mode):
     """A Supervisor over the fakes with its checklist loaded, and no loop
     running: the test runs the cycles."""

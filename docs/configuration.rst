@@ -145,6 +145,15 @@ The controller key ``safety_rules`` says what the rules do:
   change, and each time that a safety item runs. The line also names the
   safety items that ran in that cycle, so the log compares the rules with
   the items.
+* ``act``: the rules log the same lines, and they act. Each change of the
+  action is broadcast. When the action becomes ``stop`` or ``close``, the
+  rules stop the observing once, as ``stop_all`` does. While it is
+  ``close``, they send ``close_slit`` to the domes in each safety cycle,
+  until the slit of every dome reads closed in the safety snapshot. The
+  close is sent also when the slit cannot be read. After a close that
+  fails, the next try waits 1, 2, 4 and then 8 cycles, and at most 10
+  minutes. The first failure is broadcast, and so is the try that works
+  after it. The rules do not open the dome.
 
 Each cycle, a reason holds while its value is past the ``close_`` limit,
 and until its value has stayed past the ``reopen_`` limit for
@@ -165,7 +174,8 @@ action is:
 
 The state of the reasons is kept in memory. After a restart each reason
 holds until its value has stayed past the ``reopen_`` limit for
-``reopen_after``. A reload keeps the state of each reason whose rule did
+``reopen_after``. In ``act`` mode, a restart with the dome open therefore
+closes it. A reload keeps the state of each reason whose rule did
 not change.
 
 Weather data
