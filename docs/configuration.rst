@@ -63,6 +63,16 @@ Semantics
   carry no conditions but are not operator procedures: they never appear in
   ``/list`` and Telegram ``/run`` will not start them (the CLI still can).
 
+The snapshot
+------------
+
+Each cycle starts by reading the domes, telescopes, weather stations,
+schedulers and robobs once, in parallel, through proxies of their own. The
+controller key ``read_timeout`` (seconds, default 10) bounds these reads; a
+value that fails or does not answer in time is unknown, and the failure is
+logged once when it starts or changes. Commands keep ``proxy_timeout``
+(seconds, default 300). ``docs/DESIGN.md`` lists what is read.
+
 Durations
 ---------
 

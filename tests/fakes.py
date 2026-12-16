@@ -5,6 +5,7 @@
 
 import datetime
 
+from chimera_supervisor.core import snapshot
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.notification import RecordingNotifier
 from chimera_supervisor.persistence.state import StateStore
@@ -58,6 +59,9 @@ class FakeDome:
     def is_flap_open(self):
         return self.flap_open
 
+    def get_az(self):
+        return self.azimuth
+
     def open_slit(self):
         self.calls.append("open_slit")
         self.slit_open = True
@@ -93,11 +97,19 @@ class FakeTelescope:
         self.cover_open = False
         self.slewing = False
         self.tracking = False
+        self.azimuth = 180.0
+        self.altitude = 20.0
         self.sensors = [("TM1", 10.0), ("FrontRing", 12.0)]
         self.calls: list[str] = []
 
     def is_parked(self):
         return self.parked
+
+    def get_az(self):
+        return self.azimuth
+
+    def get_alt(self):
+        return self.altitude
 
     def is_cover_open(self):
         return self.cover_open
@@ -210,7 +222,11 @@ class FakeStartStop:
     """Scheduler or robobs stand-in."""
 
     def __init__(self):
+        self.status = "IDLE"
         self.calls: list[str] = []
+
+    def state(self):
+        return self.status
 
     def start(self):
         self.calls.append("start")
@@ -246,6 +262,9 @@ def make_context(**overrides) -> Context:
         **overrides,
     )
     ctx.switches = switches  # type: ignore[attr-defined]
+    if "readers" not in overrides:
+        # the same fakes stand in for the reader proxies
+        ctx.readers = {role: list(getattr(ctx, role)) for role in snapshot.ROLES}
     for name in ("site", "telescope", "dome", "scheduler", "robobs", "weatherstations"):
         store.register_instrument(name)
     return ctx

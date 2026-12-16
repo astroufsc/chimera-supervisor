@@ -23,6 +23,7 @@ from chimera_supervisor.core.exceptions import (
     CheckAbortedError,
     RoleUnavailableError,
 )
+from chimera_supervisor.core.snapshot import Snapshot, SnapshotReader
 from chimera_supervisor.persistence.state import StateStore
 
 #: cycles to wait after the first, second, third and every later failed try
@@ -90,6 +91,7 @@ class Engine:
         self._unknown: dict[str, str] = {}
         #: item name -> failure streak, for the items whose responses failed
         self._retries: dict[str, _Retry] = {}
+        self._reader = SnapshotReader(self.log)
 
     # ------------------------------------------------------------------
 
@@ -129,8 +131,12 @@ class Engine:
     # ------------------------------------------------------------------
 
     def run_cycle(self) -> None:
-        """Evaluate every active automatic item once."""
+        """Take the snapshot, then evaluate every active automatic item once."""
         self.must_stop.clear()
+        try:
+            self.take_snapshot()
+        except Exception as e:
+            self.log.warning("could not take the snapshot: %r", e)
         for item in self.items:
             if self.must_stop.is_set():
                 raise CheckAbortedError("checklist cycle aborted")
@@ -142,6 +148,15 @@ class Engine:
                 raise
             except Exception:
                 self.log.exception("error evaluating item %r", item.name)
+
+    def take_snapshot(self) -> Snapshot:
+        """Read the instruments once into ``ctx.snapshot``, at the cycle
+        time.  If the cycle time cannot be read, ``ctx.snapshot`` is None."""
+        self.ctx.snapshot = None
+        self.ctx.snapshot = self._reader.read(
+            self.ctx.readers, self.ctx.utcnow(), self.ctx.read_timeout
+        )
+        return self.ctx.snapshot
 
     def evaluate_item(self, item: ChecklistItem) -> bool | None:
         """Evaluate one item's conditions and, when they pass and the item's

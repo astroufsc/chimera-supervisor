@@ -170,6 +170,8 @@ photo_verify_ssl:        NEW  verify TLS on send_photo fetches (default True;
                               private-network hosts are trusted regardless)
 freq:                    unchanged (Hz)
 max_weather_age:         was max_mins (minutes)
+proxy_timeout:           NEW  bound on each call through the command proxies (s, default 300)
+read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
 ```
 
 ## Repository split
@@ -270,6 +272,37 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 - Instrument locking: an instrument may hold several named keys; every key
   must be released before the flag leaves `lock`. Same behavior as before,
   now in `StateStore` with tests.
+
+### The snapshot
+
+Each cycle starts with one read of the instruments, `core/snapshot.py`.
+The engine puts it on the context as `ctx.snapshot`, a `Snapshot`, and the
+conditions can compare its values instead of calling the instruments.
+
+- The controller makes two proxies for each instrument: the command
+  proxies (`ctx.domes`, …) with `proxy_timeout`, and the reader proxies
+  (`ctx.readers`) with `read_timeout`. A chimera proxy has one timeout, so
+  the two sets are separate objects. The snapshot reads only through the
+  reader proxies.
+- The snapshot reads the domes, telescopes, weather stations, schedulers
+  and robobs. Each instrument is read on its own thread, so they are read
+  in parallel, and the values of one instrument are read one after the
+  other. The snapshot waits at most `read_timeout` for all of them. An
+  instrument whose read from an earlier snapshot has not ended is not asked
+  again, and all its values are unknown.
+- Each value is a `Reading(value, error, read_at)`. When the read raised or
+  did not answer in time, `error` says why and the value is unknown
+  (`reading.unknown`). A value of NaN is unknown too. `read_at` is
+  on the clock of the snapshot. The time of the snapshot (`Snapshot.time`)
+  is the cycle time, `ctx.utcnow()`.
+- A role that is not configured, or whose proxies did not resolve, has no
+  readings: `Snapshot.require(role)` raises `RoleUnavailableError`, as
+  `ctx.require(role)` does.
+- `READS` in `core/snapshot.py` lists the keys of each role, with the
+  function that reads each one. To read a new value, add a line there.
+- Each cycle logs, at debug level, how long the snapshot took. A failed
+  read is logged as a warning when its error starts or changes, and once
+  when it reads again.
 
 ## Operator interfaces (Telegram now, Slack-ready)
 

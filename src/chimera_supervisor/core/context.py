@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from chimera_supervisor.core.exceptions import RoleUnavailableError
 from chimera_supervisor.core.flags import InstrumentOperationFlag
+from chimera_supervisor.core.snapshot import Snapshot
 
 
 class FlagBoard(Protocol):
@@ -75,6 +76,16 @@ class Context:
     log: logging.Logger = field(
         default_factory=lambda: logging.getLogger("chimera_supervisor.checklist")
     )
+
+    #: the roles of the snapshot (see core.snapshot.ROLES), by the same
+    #: names as the lists above, through their own proxies with the short
+    #: read timeout; the commands go through the lists above
+    readers: dict[str, list[Any]] = field(default_factory=dict)
+    #: seconds that a snapshot waits for its reads
+    read_timeout: float = 10.0
+    #: the instruments as read at the start of the current cycle; None
+    #: before the first cycle and when the snapshot could not be taken
+    snapshot: Snapshot | None = None
 
     #: measurements older than this are considered stale
     max_weather_age: datetime.timedelta = datetime.timedelta(minutes=10)
