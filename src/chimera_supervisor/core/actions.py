@@ -18,14 +18,17 @@ engine can apply the item's ``on_error`` policy.
 import abc
 import contextlib
 import datetime
+import itertools
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import IO, Any, ClassVar
 
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.durations import format_duration, parse_duration
@@ -765,6 +768,20 @@ class AskOperatorAction(Action):
 # --------------------------------------------------------------------------
 
 
+#: the name of a run_script output file: UTC start time, then the script
+_OUTPUT_NAME = re.compile(r"\d{8}T\d{6}Z-.*\.log")
+
+
+def _prune_outputs(directory: str, before: datetime.datetime) -> None:
+    """Delete the run_script output files of runs started before ``before``
+    (the start time is the first 16 characters of the name)."""
+    cutoff = f"{before:%Y%m%dT%H%M%SZ}"
+    for entry in os.scandir(directory):
+        if _OUTPUT_NAME.fullmatch(entry.name) and entry.name[:16] < cutoff:
+            with contextlib.suppress(OSError):
+                os.remove(entry.path)
+
+
 @dataclass(frozen=True)
 class RunScriptAction(Action):
     """Run a shell command; a non-zero exit is reported with the script's output.
@@ -782,6 +799,8 @@ class RunScriptAction(Action):
     _MAX_OUTPUT: ClassVar[int] = 1200
     #: a log line can hold more than a notification; still bound pathological output
     _MAX_LOG_OUTPUT: ClassVar[int] = 4000
+    #: how long the file with a run's whole output is kept
+    _KEEP_OUTPUT: ClassVar[datetime.timedelta] = datetime.timedelta(days=14)
 
     path: str
     timeout: datetime.timedelta = _DEFAULT_TIMEOUT
@@ -847,29 +866,74 @@ class RunScriptAction(Action):
             cfg["quiet"] = True
         return cfg
 
-    def _run_script(self) -> tuple[int, str]:
-        """Run the command in its own process group so a timeout can kill
-        the whole tree, not just the shell.  Returns (exit status, output)
-        with stderr folded into stdout."""
-        proc = subprocess.Popen(
-            self.path,
-            shell=True,
-            start_new_session=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-        )
-        try:
-            output, _ = proc.communicate(timeout=self.timeout.total_seconds())
-            return proc.returncode, output
-        except subprocess.TimeoutExpired:
+    def _output_file(self, ctx: Context) -> tuple[IO[bytes], str | None]:
+        """A new file for the whole output of one run, and its path.
+
+        The file is in ``ctx.script_output_dir``, named by the UTC start time
+        and the script, and files older than ``_KEEP_OUTPUT`` are deleted
+        there.  Without a directory, or when it cannot be written, the output
+        goes to a temporary file with no path: the script runs anyway.
+        """
+        directory = ctx.script_output_dir
+        if directory:
+            now = datetime.datetime.now(datetime.UTC)
+            # the first word that is not a VAR=value assignment
+            words = [word for word in self.path.split() if "=" not in word]
+            name = os.path.basename(words[0]) if words else "script"
+            name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:40]
+            stem = os.path.join(directory, f"{now:%Y%m%dT%H%M%SZ}-{name}")
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                proc.kill()
-            proc.communicate()  # drain the pipe so the child is reaped
-            raise
+                os.makedirs(directory, exist_ok=True)
+                _prune_outputs(directory, now - self._KEEP_OUTPUT)
+                for n in itertools.count():
+                    path = f"{stem}-{n}.log" if n else f"{stem}.log"
+                    with contextlib.suppress(FileExistsError):
+                        return open(path, "xb+"), path
+            except OSError as e:
+                ctx.log.warning(
+                    "run_script: cannot keep the output of %s in %s: %s",
+                    self.path,
+                    directory,
+                    e,
+                )
+        return tempfile.TemporaryFile(), None
+
+    def _run_script(self, ctx: Context) -> tuple[int | None, str, str | None]:
+        """Run the command in its own process group so a timeout can kill
+        the whole tree, not just the shell.  Its stdout and stderr go
+        together into a file of their own (see :meth:`_output_file`).
+
+        Returns the exit status (None when the timeout killed it), the end of
+        the output, and the path of the file with the whole output (None when
+        it is not kept, or the output was empty).
+        """
+        sink, saved = self._output_file(ctx)
+        with sink:
+            proc = subprocess.Popen(
+                self.path,
+                shell=True,
+                start_new_session=True,
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                status = proc.wait(timeout=self.timeout.total_seconds())
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
+                proc.wait()  # reap the child
+                status = None
+            size = sink.seek(0, os.SEEK_END)
+            # enough bytes for _MAX_LOG_OUTPUT characters of any encoding
+            sink.seek(max(0, size - 4 * self._MAX_LOG_OUTPUT))
+            output = sink.read().decode(errors="replace")
+        if saved is not None and size == 0:
+            with contextlib.suppress(OSError):
+                os.remove(saved)
+            saved = None
+        return status, output, saved
 
     @staticmethod
     def _tail(text: str, limit: int) -> str:
@@ -878,14 +942,27 @@ class RunScriptAction(Action):
             return "[...]" + text[-limit:]
         return text
 
-    def _failure_message(self, status: int, output: str, what: str = "Script") -> str:
-        """Report the exit status, quoting the tail of the output - for a check
-        script that is the line explaining what is wrong."""
-        message = f"{what} {self.path} exited with status {status}."
+    def _failure_message(
+        self, status: int | None, output: str, saved: str | None, what: str = "Script"
+    ) -> str:
+        """Report the exit status (or the timeout) and the file with the whole
+        output, quoting the tail of the output - for a check script that is
+        the line explaining what is wrong."""
+        if status is None:
+            message = (
+                f"{what} {self.path} killed after "
+                f"{format_duration(self.timeout)} timeout."
+            )
+        else:
+            message = f"{what} {self.path} exited with status {status}."
+        if saved:
+            message += f" Whole output: {saved}"
         text = self._tail(output, self._MAX_OUTPUT)
         return f"{message}\n{text}" if text else message
 
-    def _log_output(self, ctx: Context, status: int, output: str) -> None:
+    def _log_output(
+        self, ctx: Context, status: int | None, output: str, saved: str | None
+    ) -> None:
         """Record the script's output in supervisor.log (never the notifier),
         so a ``quiet`` periodic check still leaves a verifiable trail - e.g. a
         health check can print its measurement and it is kept for later."""
@@ -893,28 +970,24 @@ class RunScriptAction(Action):
         if not text:
             return
         level = logging.INFO if status == 0 else logging.WARNING
+        outcome = "timed out" if status is None else f"exited {status}"
+        whole = f" (whole output: {saved})" if saved else ""
         ctx.log.log(
-            level, "run_script %s exited %d; output:\n%s", self.path, status, text
+            level, "run_script %s %s; output%s:\n%s", self.path, outcome, whole, text
         )
 
     def _run_and_report(self, ctx: Context) -> None:
         """Background worker: never raises, only broadcasts the outcome."""
         try:
-            status, output = self._run_script()
-        except subprocess.TimeoutExpired:
-            _broadcast(
-                ctx,
-                f"Background script {self.path} killed after "
-                f"{format_duration(self.timeout)} timeout.",
-            )
-            return
+            status, output, saved = self._run_script(ctx)
         except Exception as e:
             _broadcast(ctx, f"Background script {self.path} failed: {e}")
             return
-        self._log_output(ctx, status, output)
+        self._log_output(ctx, status, output, saved)
         if status != 0:
             _broadcast(
-                ctx, self._failure_message(status, output, what="Background script")
+                ctx,
+                self._failure_message(status, output, saved, what="Background script"),
             )
 
     def execute(self, ctx: Context) -> None:
@@ -962,20 +1035,15 @@ class RunScriptAction(Action):
             return
         if not self.quiet:
             _broadcast(ctx, f"Running {self.path}...")
-        try:
-            status, output = self._run_script()
-        except subprocess.TimeoutExpired:
-            _broadcast(
-                ctx,
-                f"Script {self.path} killed after {format_duration(self.timeout)} "
-                "timeout.",
-            )
+        status, output, saved = self._run_script(ctx)
+        self._log_output(ctx, status, output, saved)
+        if status is None:
+            _broadcast(ctx, self._failure_message(status, output, saved))
             raise ActionError(
                 f"script {self.path} timed out after {format_duration(self.timeout)}"
-            ) from None
-        self._log_output(ctx, status, output)
+            )
         if status != 0:
-            _broadcast(ctx, self._failure_message(status, output))
+            _broadcast(ctx, self._failure_message(status, output, saved))
             raise ActionError(f"script {self.path} exited with status {status}")
 
 
