@@ -112,6 +112,7 @@ class Supervisor(ChimeraObject):
         # the cycle already holds it (same thread -> must be reentrant).
         self._cycle_lock = threading.RLock()
         self._worker: threading.Thread | None = None
+        self._events_connected = False
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -220,6 +221,7 @@ class Supervisor(ChimeraObject):
                     self.notifier.broadcast(message)
                 except Exception:
                     self.log.exception("could not broadcast missing-role alert")
+            self._ping_roles()
             self.log.info("event subscription done; scheduling first checklist cycle")
         self.log.debug("control tick: triggering checklist cycle")
         self._trigger.set()
@@ -350,6 +352,44 @@ class Supervisor(ChimeraObject):
                 missing.append(role)
         return missing
 
+    #: seconds each configured role has to answer the ping
+    _PING_TIMEOUT = 5.0
+
+    def _ping_roles(self) -> None:
+        """Ping every configured role once, on a thread of its own.
+
+        A proxy connects only at its first call, so a configured instrument
+        that does not answer is otherwise found only when a condition that
+        reads it fails.  The thread keeps slow pings from delaying the start
+        or the reload.
+        """
+        threading.Thread(
+            target=self._broadcast_silent_roles, name="supervisor-ping", daemon=True
+        ).start()
+
+    def _broadcast_silent_roles(self) -> None:
+        """Broadcast the configured role locations that do not answer a ping."""
+        silent = []
+        for role in _ROLES:
+            for location in self._locations.get(role, []):
+                try:
+                    answered = self.get_proxy(location).ping(timeout=self._PING_TIMEOUT)
+                except Exception:
+                    answered = False
+                if not answered:
+                    silent.append(f"{role} ({location})")
+        if not silent:
+            self.log.info("every configured role answered the ping")
+            return
+        message = "supervisor role(s) configured but NOT answering: " + ", ".join(
+            silent
+        )
+        self.log.error(message)
+        try:
+            self.notifier.broadcast(message)
+        except Exception:
+            self.log.exception("could not broadcast silent-role alert")
+
     def _build_context(self) -> Context:
         return Context(
             site=(self._proxies("site") or [None])[0],
@@ -383,6 +423,10 @@ class Supervisor(ChimeraObject):
         with self._cycle_lock:
             self.engine.ctx = self._build_context()
             self.engine.load(items)
+        if self._events_connected:
+            # before the first control() tick the bus does not serve yet,
+            # and that tick pings the roles itself
+            self._ping_roles()
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
             f"({len(self.engine.manual_items())} manual)"

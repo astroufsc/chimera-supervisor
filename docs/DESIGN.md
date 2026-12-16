@@ -172,6 +172,12 @@ freq:                    unchanged (Hz)
 max_weather_age:         was max_mins (minutes)
 ```
 
+At start (the first `control()` tick, when the bus serves) and after each
+checklist reload, the controller pings every configured role location once,
+on a thread of its own, with a 5 s timeout. It broadcasts the locations that
+do not answer, so an instrument that is down is known before a condition
+reads it.
+
 ## Repository split
 
 The robotic-observation subsystem (RobObs controller, its scheduler DB and
