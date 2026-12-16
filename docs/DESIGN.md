@@ -162,6 +162,8 @@ site, telescope, camera, dome, scheduler, robobs, weatherstations   (locations; 
 fans:                    (was implicit in DomeAction parameters; optional list for discovery)
 checklist_dir:           NEW  directory of checklist YAMLs
 state_db:                NEW  path of runtime-state sqlite (default ~/.chimera/supervisor_state.db)
+heartbeat_file:          NEW  rewritten after each engine cycle (default: supervisor_heartbeat
+                              next to state_db; docs/configuration.rst "Heartbeat")
 telegram_token:          was telegram-token
 telegram_broadcast_ids:  was telegram-broascast-ids (typo fixed)
 telegram_listen_ids:     was telegram-listen-ids
