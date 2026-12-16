@@ -328,6 +328,41 @@ def test_robobs_start_wakes_it():
     assert ctx.flags.get_flag("robobs") == Flag.READY
 
 
+def test_robobs_abort_passes_the_reason():
+    ctx = make_context()
+    run({"action": "robobs", "do": "abort", "reason": "tracking error"}, ctx)
+    assert ctx.robobs[0].calls == ["abort:tracking error"]
+    assert ctx.notifier.messages[-1] == "Robobs aborted its program: tracking error"
+
+    ctx.robobs[0].program_running = False
+    run({"action": "robobs", "do": "abort", "reason": "tracking error"}, ctx)
+    assert ctx.notifier.messages[-1] == "Robobs had no program to abort."
+
+
+def test_robobs_abort_failure_is_an_action_error():
+    class BrokenRobobs:
+        def abort(self, reason):
+            raise RuntimeError("proxy is wedged")
+
+    ctx = make_context()
+    ctx.robobs = [BrokenRobobs()]
+    with pytest.raises(ActionError, match="could not abort the robobs program"):
+        run({"action": "robobs", "do": "abort", "reason": "tracking error"}, ctx)
+
+
+def test_robobs_reason_goes_with_abort_only():
+    with pytest.raises(ConfigError, match="requires 'reason:'"):
+        parse_action({"action": "robobs", "do": "abort"}, "test")
+    with pytest.raises(ConfigError, match="only valid with do: abort"):
+        parse_action({"action": "robobs", "do": "stop", "reason": "x"}, "test")
+    cfg = {"action": "robobs", "do": "abort", "reason": "tracking error"}
+    assert parse_action(cfg, "test").to_config() == cfg
+    assert parse_action({"action": "robobs", "do": "wake"}, "test").to_config() == {
+        "action": "robobs",
+        "do": "wake",
+    }
+
+
 def test_stop_all_stops_everything_despite_errors():
     ctx = make_context()
     ctx.telescopes[0].tracking = True

@@ -56,7 +56,8 @@ _ITEM_KEYS = {
 #: operator procedures and offer them in the ``/list`` menu.
 ON_SCHEDULER_ERROR = "on_scheduler_error"
 ON_OBJECT_TOO_LOW = "on_object_too_low"
-EVENT_HOOKS = frozenset({ON_SCHEDULER_ERROR, ON_OBJECT_TOO_LOW})
+ON_TRACKING_ERROR = "on_tracking_error"
+EVENT_HOOKS = frozenset({ON_SCHEDULER_ERROR, ON_OBJECT_TOO_LOW, ON_TRACKING_ERROR})
 
 
 @dataclass

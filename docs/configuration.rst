@@ -42,10 +42,11 @@ Semantics
 * ``menu: false`` keeps such an item runnable by name but off the ``/list``
   button menu — for recovery escape hatches and one-off tools that would
   otherwise bury the procedures an operator actually needs at night.
-* The event hooks ``on_scheduler_error`` and ``on_object_too_low`` are run
-  by the supervisor itself when the matching chimera event arrives.  They
-  carry no conditions but are not operator procedures: they never appear in
-  ``/list`` and Telegram ``/run`` will not start them (the CLI still can).
+* The event hooks ``on_scheduler_error``, ``on_object_too_low`` and
+  ``on_tracking_error`` are run by the supervisor itself when the matching
+  chimera event arrives.  They carry no conditions but are not operator
+  procedures: they never appear in ``/list`` and Telegram ``/run`` will not
+  start them (the CLI still can).
 
 Durations
 ---------
@@ -216,6 +217,9 @@ about it when it actually fails::
       do: start                # start|stop
     - action: robobs
       do: start                # start|stop|wake (start also wakes)
+    - action: robobs
+      do: abort                # stop the program in progress
+      reason: tracking error   # required with abort; robobs records it
     - action: stop_all         # close scheduler flag, stop robobs,
                                # stop scheduler, stop telescope tracking
     - action: configure_scheduler
@@ -224,7 +228,7 @@ about it when it actually fails::
 Event hooks
 -----------
 
-Two item names are special — if defined, their responses run when the
+Three item names are special — if defined, their responses run when the
 matching chimera event arrives:
 
 * ``on_scheduler_error`` — the scheduler finished a program with an ERROR
@@ -232,3 +236,23 @@ matching chimera event arrives:
 * ``on_object_too_low`` — telescope tracking stopped with
   ``OBJECT_TOO_LOW`` (the 1.x behavior of force-restarting robobs is gone;
   define this item to choose the reaction).
+* ``on_tracking_error`` — telescope tracking stopped with any other status
+  that is not ``OK`` or ``ABORTED``, for example ``ERROR``. ``ABORTED`` is a
+  stop that software asked for: some drivers report every
+  ``stop_tracking()`` that way, and the scheduler stops tracking at the end
+  of every program.
+
+The supervisor broadcasts ``Telescope tracking stopped: <status>`` for every
+status other than ``OK`` before it runs a hook. The camera keeps exposing
+after a tracking error unless the hook stops the program, for example::
+
+    on_tracking_error:
+      responses:
+        - action: robobs
+          do: abort
+          reason: telescope tracking error
+
+``robobs: abort`` calls ``RobObs.abort(reason)``. The scheduler stops the
+program in progress and aborts its exposure, robobs records the reason and
+then goes on with its next program. The action broadcasts whether robobs
+had a program to abort.
