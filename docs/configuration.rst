@@ -221,6 +221,15 @@ about it when it actually fails::
       timeout: 30s
       quiet: true
 
+The message and ``supervisor.log`` keep only the end of the output. The
+whole output of each run (stdout and stderr together, also when the timeout
+killed the script) goes to a file of its own in
+``~/.chimera/supervisor_script_output/``, named by the UTC start time and the
+script, for example ``20260801T221500Z-plan.sh.log``. The message and the log
+line name that file. A run with no output leaves no file. Files older than
+14 days are deleted when a new run starts. When the directory cannot be
+written, the script still runs and only the excerpts are kept.
+
 ``scheduler`` / ``robobs`` / ``stop_all`` / ``configure_scheduler``::
 
     - action: scheduler
