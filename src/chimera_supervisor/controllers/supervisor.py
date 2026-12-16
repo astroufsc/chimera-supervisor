@@ -112,6 +112,9 @@ class Supervisor(ChimeraObject):
         # the cycle already holds it (same thread -> must be reentrant).
         self._cycle_lock = threading.RLock()
         self._worker: threading.Thread | None = None
+        # the items of each checklist file as last loaded, kept for a file
+        # that fails on the next reload
+        self._checklist_files: dict[str, list[checklist.ChecklistItem]] = {}
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -179,6 +182,13 @@ class Supervisor(ChimeraObject):
         self._worker.start()
 
         self.set_hz(self["freq"])
+
+        # last: the bot answers operators, so it starts only after everything
+        # above it succeeded (an earlier failure leaves no bot that answers
+        # for a supervisor that does not run).  Broadcasts made before this
+        # wait in its queue.
+        if hasattr(self.notifier, "start"):
+            self.notifier.start()
 
     def __stop__(self):
         self._shutdown.set()
@@ -279,7 +289,6 @@ class Supervisor(ChimeraObject):
             log=self.log,
             verify_ssl=bool(self["photo_verify_ssl"]),
         )
-        self.notifier.start()
 
     def _flag_names(self, role: str) -> list[str]:
         """Flag-board names for a role: bare name for a single instance,
@@ -371,18 +380,40 @@ class Supervisor(ChimeraObject):
     # operator API (CLI and Telegram bot)
     # ------------------------------------------------------------------
 
+    def _alert(self, message: str) -> None:
+        """Log an error and broadcast it to the operators."""
+        self.log.error(message)
+        try:
+            self.notifier.broadcast(message)
+        except Exception:
+            self.log.exception("could not broadcast: %s", message)
+
     def reload_checklist(self) -> str:
-        """(Re)load every checklist YAML from checklist_dir."""
+        """(Re)load every checklist YAML from checklist_dir.
+
+        Each file loads on its own: a file that fails is broadcast and left
+        out, or, if an earlier load had it, its last good copy stays loaded.
+        """
         directory = os.path.expanduser(str(self["checklist_dir"]))
         try:
-            items = checklist.load_directory(directory)
+            loaded = checklist.load_directory(directory, previous=self._checklist_files)
         except ConfigError as e:
             message = f"checklist reload FAILED, keeping previous configuration: {e}"
-            self.log.error(message)
+            self._alert(message)
             return message
+        failures = []
+        for path, error in loaded.errors.items():
+            if path in loaded.kept:
+                failure = f"checklist file FAILED, keeping its last good copy: {error}"
+            else:
+                failure = f"checklist file FAILED, skipped: {error}"
+            self._alert(failure)
+            failures.append(failure)
+        items = loaded.items
         with self._cycle_lock:
             self.engine.ctx = self._build_context()
             self.engine.load(items)
+        self._checklist_files = loaded.files
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
             f"({len(self.engine.manual_items())} manual)"
@@ -396,9 +427,9 @@ class Supervisor(ChimeraObject):
                 self.notifier.broadcast(message)
             except Exception:
                 self.log.exception("could not broadcast empty-checklist warning")
-            return message
+            return "\n".join([message, *failures])
         self.log.info(message)
-        return message
+        return "\n".join([message, *failures])
 
     #: how long an operator command waits for the current checklist cycle
     #: before answering "busy" (a cycle can legitimately take proxy_timeout)
