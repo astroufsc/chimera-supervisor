@@ -101,6 +101,11 @@ temperature minus dew point)::
   pass (assume bad weather), ``for:`` thresholds fail (never reopen on
   stale data). After a ``for:`` threshold passes, its timer restarts.
 
+  A ``for:`` timer counts only cycles with fresh data. A cycle without
+  fresh data restarts it, and so do a supervisor start and a checklist
+  reload: after a restart, ``for: 30m`` needs 30 minutes of fresh data
+  again.
+
 ``rain`` — is it raining, from the station's rain sensor rather than from
 what rain later does to the humidity or the cloud cover::
 
@@ -113,7 +118,8 @@ what rain later does to the humidity or the cloud cover::
   Stations are asked in order and the first one implementing
   ``is_raining()`` with fresh data decides. When none answers — all stale,
   or none has a rain sensor — the unsafe reading wins in both directions:
-  ``raining`` passes and ``dry`` fails.
+  ``raining`` passes and ``dry`` fails. A ``for:`` timer restarts as for
+  the thresholds above.
 
 ``flag`` — instrument operation flags and lock keys::
 

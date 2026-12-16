@@ -176,6 +176,25 @@ def test_duration_threshold_resets_when_comparison_breaks():
     assert memory.get() == ctx.utcnow()  # clock restarted
 
 
+def test_duration_threshold_restarts_after_stale_data():
+    # the last tick that broke the comparison was 2 h ago, and the station
+    # was stale since: the gap must not count as time that it held
+    ctx = make_context()
+    memory = TransientMemory()
+    memory.set(ctx.utcnow() - datetime.timedelta(hours=2))
+    cfg = {"condition": "wind_speed", "below": 10, "for": "1h"}
+
+    ctx.weather_stations[0].stale = True
+    assert not evaluate(cfg, ctx, memory).passed
+    assert memory.get() is None
+
+    ctx.weather_stations[0].stale = False
+    result = evaluate(cfg, ctx, memory)
+    assert not result.passed
+    assert "started timing" in result.message
+    assert memory.get() == ctx.utcnow()
+
+
 def test_second_station_used_when_first_is_stale():
     ctx = make_context()
     from .fakes import FakeWeatherStation

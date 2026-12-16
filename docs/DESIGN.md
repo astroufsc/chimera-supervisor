@@ -236,6 +236,11 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
   everything you can"); `abort` stops at the first failure ("don't take flats
   if the dome didn't open").
 - `ask_operator` is a *condition* (blocks up to `timeout`, defaults to "No").
+- A `for:` streak counts only ticks with fresh data. A tick without fresh
+  data clears it, and so does every checklist load: at start and at
+  `/reload`. The start times stay in `condition_state`, but they do not
+  survive a restart, so after a restart a `for: 10m` needs 10 fresh minutes
+  again.
 - Instrument locking: an instrument may hold several named keys; every key
   must be released before the flag leaves `lock`. Same behavior as before,
   now in `StateStore` with tests.
@@ -286,5 +291,5 @@ otherwise preserved; it needs on-sky validation before production use. See
   `T80S_SUPERVISOR_DIR`; sanitized fixtures cover CI.
 - StateStore: full coverage including lock-key edge cases (the multi-key
   unlock rules).
-- Engine: status-change vs always, on_error modes, abort, persistence of
-  `for:` reference times across restarts.
+- Engine: status-change vs always, on_error modes, abort, `for:` streaks
+  that restart after missing data and after a restart.

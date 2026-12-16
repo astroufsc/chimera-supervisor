@@ -7,6 +7,7 @@ import yaml
 
 from chimera_supervisor.core import checklist
 from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.persistence.state import StateStore
 
 from .fakes import make_context
 
@@ -185,28 +186,6 @@ def test_run_action_unknown_item():
     assert engine.run_action("nope") is False
 
 
-def test_duration_condition_state_survives_engine_reload():
-    document = """
-reopen:
-  conditions:
-    - condition: wind_speed
-      below: 10
-      for: 1h
-  responses:
-    - action: unlock
-      instrument: dome
-      key: wind
-"""
-    engine, ctx = make_engine(document)
-    ctx.weather_stations[0].values["wind_speed"] = 5.0
-    engine.run_cycle()  # starts the clock, persisted in the store
-
-    # simulate a restart: new engine over the same store
-    engine2 = Engine(ctx=ctx, store=ctx.flags)
-    engine2.load(checklist.parse_document(yaml.safe_load(document), "test"))
-    assert ctx.flags.get_since("reopen", 0) is not None
-
-
 def test_condition_crash_counts_as_failed():
     engine, ctx = make_engine(CLOSE_ON_DEW)
     ctx.domes[0].slit_open = True
@@ -274,3 +253,84 @@ def test_for_timer_does_not_accumulate_behind_a_failing_condition():
     advance(ctx, minutes=2)
     engine.run_cycle()
     assert dome.calls == ["close_slit"]
+
+
+UNLOCK_WIND = """
+unlock_wind:
+  conditions:
+    - condition: wind_speed
+      below: 10
+      for: 1h
+  responses:
+    - action: unlock
+      instrument: dome
+      key: wind
+"""
+
+
+def test_for_streak_restarts_after_a_restart(tmp_path):
+    path = tmp_path / "state.db"
+    engine, ctx = make_engine(UNLOCK_WIND, make_context(flags=StateStore(path)))
+    ctx.flags.lock("dome", "wind")
+    ctx.weather_stations[0].values["wind_speed"] = 5.0
+    engine.run_cycle()  # the streak starts
+    advance(ctx, minutes=50)
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "wind")
+
+    # restart: a new store over the same file, and a new engine
+    ctx.flags.close()
+    ctx.flags = StateStore(path)
+    engine = Engine(ctx=ctx, store=ctx.flags)
+    engine.load(checklist.parse_document(yaml.safe_load(UNLOCK_WIND), "test"))
+
+    # 70 min after the first calm tick, but only 20 min after the restart
+    advance(ctx, minutes=20)
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "wind")
+
+    advance(ctx, minutes=59)
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "wind")
+
+    advance(ctx, minutes=2)
+    engine.run_cycle()
+    assert not ctx.flags.has_key("dome", "wind")
+
+
+UNLOCK_RAIN = """
+unlock_rain:
+  conditions:
+    - condition: rain
+      state: dry
+      for: 30m
+  responses:
+    - action: unlock
+      instrument: dome
+      key: rain
+"""
+
+
+def test_for_streak_restarts_after_a_tick_without_fresh_data():
+    engine, ctx = make_engine(UNLOCK_RAIN)
+    station = ctx.weather_stations[0]
+    ctx.flags.lock("dome", "rain")
+    station.values["raining"] = True
+    engine.run_cycle()
+
+    # the station is stale for 40 min, and its first fresh reading is dry
+    station.stale = True
+    advance(ctx, minutes=40)
+    engine.run_cycle()
+    station.stale = False
+    station.values["raining"] = False
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "rain")
+
+    advance(ctx, minutes=29)
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "rain")
+
+    advance(ctx, minutes=2)
+    engine.run_cycle()
+    assert not ctx.flags.has_key("dome", "rain")

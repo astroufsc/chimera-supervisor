@@ -118,7 +118,8 @@ class Condition(abc.ABC):
         The engine calls this on every condition it SKIPS because an earlier
         one in the same item already failed.  Stateless conditions do
         nothing; a ``for:`` condition forgets its streak, so a debounce can
-        never accumulate while the item is gated shut upstream.
+        never accumulate while the item is gated shut upstream.  The weather
+        conditions also call it on a tick without fresh data.
         """
         return None
 
@@ -445,12 +446,13 @@ class WeatherThresholdCondition(Condition):
     """Common machinery for the weather threshold conditions.
 
     Exactly one of ``above:`` / ``below:`` sets the comparison.  With
-    ``for: <duration>`` the comparison must hold continuously for that long
-    (tracked across restarts); after passing, the timer restarts.
+    ``for: <duration>`` the comparison must hold continuously for that long;
+    after passing, the timer restarts.
 
     Fail-safe rule when no station has fresh data (same as legacy behavior):
     a bare threshold passes (assume the weather is bad), a ``for:`` threshold
-    fails (never e.g. reopen the dome based on stale data).
+    fails (never e.g. reopen the dome based on stale data) and forgets its
+    streak, so the time without data never counts toward the duration.
     """
 
     kind: ClassVar[str] = ""
@@ -520,7 +522,11 @@ class WeatherThresholdCondition(Condition):
                 return Result(
                     True, f"no fresh {self.quantity} data — assuming unsafe (fail-safe)"
                 )
-            return Result(False, f"no fresh {self.quantity} data — holding (fail-safe)")
+            self.reset(memory)
+            return Result(
+                False,
+                f"no fresh {self.quantity} data — holding, timer restarts (fail-safe)",
+            )
 
         if self.above is not None:
             holds = measured > self.above
@@ -628,7 +634,7 @@ class RainCondition(Condition):
     """``state: raining`` (default) or ``dry``, from the first fresh station
     implementing ``is_raining()``.  ``for:`` requires the state to hold that
     long.  With no answer the unsafe reading wins: ``raining`` passes and
-    ``dry`` fails."""
+    ``dry`` fails, and a ``for:`` streak is forgotten."""
 
     kind: ClassVar[str] = "rain"
 
@@ -678,6 +684,7 @@ class RainCondition(Condition):
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
         raining = self._read_first_fresh(ctx)
         if raining is None:
+            self.reset(memory)
             unsafe = self.state == "raining"
             return Result(
                 unsafe,

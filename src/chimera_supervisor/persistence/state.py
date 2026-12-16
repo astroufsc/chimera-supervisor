@@ -7,8 +7,10 @@ Checklist *definitions* live in YAML; this module persists only what must
 survive a restart:
 
 - instrument operation flags and their named lock keys,
-- per-item last status / timestamps (for run-on-change detection),
-- per-condition reference timestamps (for ``for: <duration>`` thresholds).
+- per-item last status / timestamps (for run-on-change detection).
+
+It also holds the per-condition reference timestamps of ``for: <duration>``
+thresholds, which the engine clears each time it loads the checklist.
 
 Plain stdlib ``sqlite3`` — see docs/DESIGN.md for why SQLAlchemy was dropped
 here.  All methods are thread-safe (single connection guarded by a lock,
@@ -285,6 +287,11 @@ class StateStore:
                 " ON CONFLICT(item, idx) DO UPDATE SET since = excluded.since",
                 (item, index, _iso(since)),
             )
+
+    def clear_streaks(self) -> None:
+        """Forget every ``for:`` reference time."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM condition_state")
 
     def prune_items(self, keep: list[str]) -> None:
         """Drop state of items that no longer exist in the configuration."""
