@@ -1,0 +1,980 @@
+# Sanitized copy of checklist/production.yaml from the t80s repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  CheckWS02_OK:
+    description: manager_checklist.db list id 15
+    conditions:
+    - condition: weather_station
+      station: 1
+      state: ok
+    - condition: flag
+      instrument: weatherstations_02
+      is_not: ready
+    responses:
+    - action: set_flag
+      instrument: weatherstations_02
+      flag: ready
+  OpenTelescope:
+    description: manager_checklist.db list id 19
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Completely open the telescope?
+      timeout: 2m
+    responses:
+    - action: telescope
+      do: unpark
+    - action: dome
+      do: open_slit
+    - action: telescope
+      do: open_cover
+    - action: dome
+      do: open_flap
+  UnlockHumidity:
+    description: manager_checklist.db list id 27
+    run: always
+    conditions:
+    - condition: humidity
+      below: 70.0
+      for: 30m
+    - condition: flag
+      instrument: dome
+      locked_with_key: humidity
+    responses:
+    - action: unlock
+      instrument: dome
+      key: humidity
+  UnlockDomeOnSunset:
+    description: manager_checklist.db list id 49
+    run: always
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -2h15m
+    - condition: flag
+      instrument: dome
+      locked_with_key: sunup
+    responses:
+    - action: unlock
+      instrument: dome
+      key: sunup
+  TakeSkyFlatsEnd:
+    description: manager_checklist.db list id 80
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunrise_twilight_begin
+      offset: 39m
+    - condition: time
+      before: sunrise_twilight_begin
+      offset: 48m
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: scheduler
+      is_not: operating
+    responses:
+    - action: robobs
+      do: stop
+    - action: dome
+      do: close_flap
+    - action: configure_scheduler
+      file: /path/to/skyflat.yaml
+    - action: scheduler
+      do: start
+  SchedulerInError:
+    description: manager_checklist.db list id 92
+    active: false
+    on_error: abort
+    conditions:
+    - condition: ask_operator
+      question: Stop Scheduler?
+      timeout: 2m
+    responses:
+    - action: stop_all
+  SwitchDomeLightOnSunrise:
+    description: manager_checklist.db list id 101
+    conditions:
+    - condition: time
+      after: sunrise
+      offset: 12m
+    responses:
+    - action: lamp
+      do: switch_on
+      lamp: /SchneiderOTBLamp/building
+  PowerOff:
+    description: manager_checklist.db list id 107
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Test action?
+      timeout: 2m
+    responses:
+    - action: notify
+      message: WARNING! Power cut detected on T80! Please check instruments.
+  GetInternalImages:
+    description: manager_checklist.db list id 114
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Send AllSky Image?
+      timeout: 2m
+    responses:
+    - action: send_photo
+      url: https://example.org/image.cgi
+    - action: send_photo
+      url: https://example.org/image.cgi
+  TestAction:
+    description: manager_checklist.db list id 116
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Test action?
+      timeout: 2m
+    responses:
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+  CoolM1:
+    description: manager_checklist.db list id 122
+    on_error: abort
+    conditions:
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: site
+      is: ready
+    - condition: flag
+      instrument: dome
+      is_not: lock
+    - condition: telescope
+      state: m1_warmer_than_front_ring
+    - condition: time
+      before: sunset_twilight_end
+      offset: -30m
+    responses:
+    - action: fan
+      do: switch_on
+      fan: /SchneiderOTBFan/M1
+  UnlockDew:
+    description: manager_checklist.db list id 139
+    run: always
+    conditions:
+    - condition: dew_gap
+      above: 5.0
+      for: 30m
+    - condition: flag
+      instrument: dome
+      locked_with_key: dew
+    responses:
+    - action: unlock
+      instrument: dome
+      key: dew
+  StopRobObsEnd:
+    description: manager_checklist.db list id 140
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunrise_twilight_begin
+      offset: -3m
+    - condition: time
+      before: sunrise_twilight_begin
+      offset: 27m
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: scheduler
+      is: operating
+    responses:
+    - action: robobs
+      do: stop
+  UnlockWind:
+    description: manager_checklist.db list id 143
+    run: always
+    conditions:
+    - condition: wind_speed
+      below: 13.0
+      for: 1h
+    - condition: flag
+      instrument: dome
+      locked_with_key: wind
+    responses:
+    - action: unlock
+      instrument: dome
+      key: wind
+  DailightCloseOnHumidity:
+    description: manager_checklist.db list id 144
+    active: false
+    conditions:
+    - condition: humidity
+      above: 85.0
+    - condition: dome
+      slit: closed
+    responses:
+    - action: lock
+      instrument: dome
+      key: humidity
+  DailightCloseOnDew:
+    description: manager_checklist.db list id 156
+    conditions:
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: dew
+    - condition: dew_gap
+      below: 4.0
+    - condition: dome
+      slit: closed
+    responses:
+    - action: lock
+      instrument: dome
+      key: dew
+  DailightOnWind:
+    description: manager_checklist.db list id 158
+    conditions:
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: wind
+    - condition: wind_speed
+      above: 16.0
+    - condition: dome
+      slit: closed
+    responses:
+    - action: lock
+      instrument: dome
+      key: wind
+  CloseOnDew:
+    description: manager_checklist.db list id 160
+    conditions:
+    - condition: dome
+      slit: open
+    - condition: dew_gap
+      below: 4.0
+    responses:
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: stop_all
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: dew
+  CloseOnWind:
+    description: manager_checklist.db list id 161
+    conditions:
+    - condition: wind_speed
+      above: 16.0
+    - condition: dome
+      slit: open
+    responses:
+    - action: dome
+      do: slew
+      azimuth: 90.0
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: stop_all
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: wind
+  CloseOnHumidity:
+    description: manager_checklist.db list id 163
+    conditions:
+    - condition: humidity
+      above: 85.0
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: humidity
+    responses:
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: stop_all
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: humidity
+  CloseOnDew_2:
+    description: manager_checklist.db list id 164
+    conditions:
+    - condition: dew_gap
+      below: 4.0
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: dew
+    responses:
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: stop_all
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: dew
+  CloseOnWind_2:
+    description: manager_checklist.db list id 165
+    conditions:
+    - condition: wind_speed
+      above: 16.0
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: wind
+    responses:
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: stop_all
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: wind
+  GetAllSky:
+    description: manager_checklist.db list id 171
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Send AllSky Image?
+      timeout: 2m
+    responses:
+    - action: send_photo
+      url: /path/to/AllSkyCurrentImage.JPG
+  SendPhotoOnSkyFlat:
+    description: manager_checklist.db list id 173
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -12m
+    - condition: time
+      before: sunset
+      offset: 12m
+    responses:
+    - action: send_photo
+      url: /path/to/AllSkyCurrentImage.JPG
+  ParkTelescope:
+    description: manager_checklist.db list id 177
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Park telescope?
+      timeout: 2m
+    responses:
+    - action: stop_all
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: dome
+      do: slew
+      azimuth: 90.0
+    - action: telescope
+      do: park
+  OperatorUnLock:
+    description: manager_checklist.db list id 179
+    active: false
+    on_error: abort
+    conditions:
+    - condition: ask_operator
+      question: Unlock site and dome?
+      timeout: 2m
+    responses:
+    - action: unlock
+      instrument: dome
+      key: operator
+    - action: set_flag
+      instrument: dome
+      flag: ready
+  CloseOnWind_3:
+    description: manager_checklist.db list id 180
+    conditions:
+    - condition: wind_speed
+      above: 16.0
+    - condition: dome
+      slit: open
+    responses:
+    - action: stop_all
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: telescope
+      do: close_cover
+    - action: fan
+      do: switch_off
+      fan: ''
+    - action: dome
+      do: close_slit
+    - action: dome
+      do: slew
+      azimuth: 90.0
+    - action: lock
+      instrument: dome
+      key: wind
+  DailightOnWind_2:
+    description: manager_checklist.db list id 181
+    conditions:
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: wind
+    - condition: wind_speed
+      above: 16.0
+    - condition: dome
+      slit: closed
+    responses:
+    - action: lock
+      instrument: dome
+      key: wind
+  OpenAndStartRoboObs:
+    description: manager_checklist.db list id 182
+    active: false
+    on_error: abort
+    conditions:
+    - condition: ask_operator
+      question: Open telescope and start RoboObs?
+      timeout: 2m
+    responses:
+    - action: set_flag
+      instrument: site
+      flag: ready
+    - action: set_flag
+      instrument: scheduler
+      flag: ready
+    - action: telescope
+      do: unpark
+    - action: dome
+      do: open_slit
+    - action: dome
+      do: track
+    - action: lamp
+      do: switch_off
+      lamp: /SchneiderOTBLamp/building
+    - action: dome
+      do: open_flap
+    - action: telescope
+      do: open_cover
+    - action: run_script
+      path: /path/to/switch_lamp_off.sh
+    - action: robobs
+      do: start
+  TestTransparencyUnLock:
+    description: manager_checklist.db list id 184
+    conditions:
+    - condition: transparency
+      above: 40.0
+      for: 15m
+    - condition: flag
+      instrument: site
+      locked_with_key: transparency
+    responses:
+    - action: unlock
+      instrument: site
+      key: transparency
+    - action: set_flag
+      instrument: site
+      flag: ready
+    - action: send_photo
+      url: /path/to/AllSkyCurrentImage.JPG
+  SendObsPlan:
+    description: manager_checklist.db list id 186
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Send Observation Plan?
+      timeout: 2m
+    responses:
+    - action: send_photo
+      url: /path/to/foo.png
+  MakeQueue:
+    description: manager_checklist.db list id 187
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunrise
+      offset: 30m
+    responses:
+    - action: run_script
+      path: /path/to/plan_robobs.sh
+    - action: notify
+      message: Last night observations
+    - action: send_photo
+      url: /path/to/foo2.png
+    - action: notify
+      message: Tonight observations plan
+    - action: send_photo
+      url: /path/to/foo.png
+  CheckWS01_OK:
+    description: manager_checklist.db list id 188
+    conditions:
+    - condition: weather_station
+      station: 2
+      state: ok
+    - condition: flag
+      instrument: weatherstations_01
+      is_not: ready
+    responses:
+    - action: set_flag
+      instrument: weatherstations_01
+      flag: ready
+  CheckWS02_NOTOK:
+    description: manager_checklist.db list id 189
+    conditions:
+    - condition: weather_station
+      station: 2
+      state: stale
+    - condition: flag
+      instrument: weatherstations_02
+      is_not: close
+    responses:
+    - action: set_flag
+      instrument: weatherstations_02
+      flag: close
+  CheckWS03_OK:
+    description: manager_checklist.db list id 190
+    conditions:
+    - condition: weather_station
+      station: 2
+      state: ok
+    - condition: flag
+      instrument: weatherstations_03
+      is_not: ready
+    responses:
+    - action: set_flag
+      instrument: weatherstations_03
+      flag: ready
+  CheckWS03_NOTOK:
+    description: manager_checklist.db list id 191
+    conditions:
+    - condition: weather_station
+      station: 2
+      state: stale
+    - condition: flag
+      instrument: weatherstations_03
+      is_not: close
+    responses:
+    - action: set_flag
+      instrument: weatherstations_03
+      flag: close
+  CheckWS03_OK_2:
+    description: manager_checklist.db list id 192
+    conditions:
+    - condition: weather_station
+      station: 2
+      state: ok
+    - condition: flag
+      instrument: weatherstations_03
+      is_not: ready
+    responses:
+    - action: set_flag
+      instrument: weatherstations_03
+      flag: ready
+  CheckWS01_NOTOK:
+    description: manager_checklist.db list id 193
+    conditions:
+    - condition: weather_station
+      station: 2
+      state: stale
+    - condition: flag
+      instrument: weatherstations_01
+      is_not: close
+    responses:
+    - action: set_flag
+      instrument: weatherstations_01
+      flag: close
+  CheckWS02_NOTOK_2:
+    description: manager_checklist.db list id 194
+    conditions:
+    - condition: weather_station
+      station: 2
+      state: stale
+    - condition: flag
+      instrument: weatherstations_02
+      is_not: close
+    responses:
+    - action: set_flag
+      instrument: weatherstations_02
+      flag: close
+  CheckWS03_NOTOK_2:
+    description: manager_checklist.db list id 195
+    conditions:
+    - condition: weather_station
+      station: 2
+      state: stale
+    - condition: flag
+      instrument: weatherstations_03
+      is_not: close
+    responses:
+    - action: set_flag
+      instrument: weatherstations_03
+      flag: close
+  CheckTelescopeParked:
+    description: manager_checklist.db list id 196
+    conditions:
+    - condition: telescope
+      state: parked
+    - condition: flag
+      instrument: telescope
+      is_not: close
+    responses:
+    - action: set_flag
+      instrument: telescope
+      flag: close
+  LockDomeOnSunrise:
+    description: manager_checklist.db list id 197
+    conditions:
+    - condition: time
+      after: sunrise
+      offset: 6m
+    responses:
+    - action: stop_all
+    - action: fan
+      do: switch_on
+      fan: /CSKFan/DomeFanEast
+      speed: 30.0
+    - action: fan
+      do: switch_on
+      fan: /CSKFan/DomeFanWest
+      speed: 30.0
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: dome
+      do: slew
+      azimuth: 90.0
+    - action: telescope
+      do: park
+    - action: lock
+      instrument: dome
+      key: sunup
+    - action: configure_scheduler
+      file: /path/to/bias.yaml
+    - action: scheduler
+      do: start
+    - action: send_photo
+      url: https://example.org/image.cgi
+    - action: send_photo
+      url: https://example.org/image.cgi
+  CleanQueueBadWeather:
+    description: manager_checklist.db list id 198
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Test action?
+      timeout: 2m
+    responses:
+    - action: run_script
+      path: /path/to/clear_queue_badweather.sh
+    - action: send_photo
+      url: /path/to/AllSkyCurrentImage.JPG
+  TakeSkyFlats:
+    description: manager_checklist.db list id 201
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -9m
+    - condition: time
+      before: sunset
+      offset: 12m
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: scheduler
+      is_not: operating
+    - condition: flag
+      instrument: SkyFlat
+      is: ready
+    responses:
+    - action: set_flag
+      instrument: SkyFlat
+      flag: operating
+    - action: telescope
+      do: open_cover
+    - action: run_script
+      path: /path/to/switch_lamp_off.sh
+    - action: configure_scheduler
+      file: /path/to/skyflat.yaml
+    - action: scheduler
+      do: start
+  OpenDomeAtSunset:
+    description: manager_checklist.db list id 202
+    run: always
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -2h
+    - condition: dome
+      slit: closed
+    - condition: flag
+      instrument: site
+      is: ready
+    - condition: flag
+      instrument: dome
+      is_not: lock
+    responses:
+    - action: set_flag
+      instrument: site
+      flag: ready
+    - action: set_flag
+      instrument: scheduler
+      flag: ready
+    - action: set_flag
+      instrument: SkyFlat
+      flag: ready
+    - action: telescope
+      do: unpark
+    - action: set_flag
+      instrument: dome
+      flag: ready
+    - action: dome
+      do: open_slit
+    - action: dome
+      do: track
+    - action: fan
+      do: switch_on
+      fan: /CSKFan/DomeFanEast
+      speed: 60.0
+    - action: fan
+      do: switch_on
+      fan: /CSKFan/DomeFanWest
+      speed: 60.0
+    - action: lamp
+      do: switch_off
+      lamp: /SchneiderOTBLamp/building
+    - action: dome
+      do: slew
+      azimuth: oppose_sun
+    - action: telescope
+      do: open_cover
+    - action: send_photo
+      url: https://example.org/image.jpg
+  OpposeSun:
+    description: manager_checklist.db list id 203
+    active: false
+    on_error: abort
+    conditions:
+    - condition: ask_operator
+      question: Ready to open dome and start fans. Should I proceed?
+      timeout: 2m
+    responses:
+    - action: dome
+      do: slew
+      azimuth: oppose_sun
+  CloseTelescope:
+    description: manager_checklist.db list id 204
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Completely close the telescope?
+      timeout: 2m
+    responses:
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: stop_all
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: dome
+      do: slew
+      azimuth: 90.0
+  OperatorLock:
+    description: manager_checklist.db list id 205
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Lock telescope?
+      timeout: 2m
+    responses:
+    - action: lock
+      instrument: dome
+      key: operator
+    - action: stop_all
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: dome
+      do: slew
+      azimuth: 90.0
+  StopSchedEnd:
+    description: manager_checklist.db list id 206
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunrise_twilight_begin
+      offset: 1188s
+    - condition: time
+      before: sunrise_twilight_begin
+      offset: 36m
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: scheduler
+      is: operating
+    responses:
+    - action: stop_all
+  OpenDomeFlapAtNightStart:
+    description: manager_checklist.db list id 207
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset_twilight_end
+      offset: -24m
+    - condition: time
+      before: sunset_twilight_end
+    - condition: dome
+      slit: open
+    responses:
+    - action: dome
+      do: open_flap
+    - action: dome
+      do: track
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: telescope
+      do: open_cover
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: run_script
+      path: /path/to/switch_lamp_off.sh
+    - action: robobs
+      do: start
+  GetObsProgress:
+    description: manager_checklist.db list id 208
+    active: false
+    conditions:
+    - condition: ask_operator
+      question: Send AllSky Image?
+      timeout: 2m
+    responses:
+    - action: run_script
+      path: /path/to/obs_progress.sh
+    - action: send_photo
+      url: /path/to/foo.png
+  DailightTransparencyLock:
+    description: manager_checklist.db list id 209
+    active: false
+    conditions:
+    - condition: transparency
+      below: 35.0
+    - condition: dome
+      slit: closed
+    - condition: flag
+      instrument: site
+      not_locked_with_key: transparency
+    responses:
+    - action: lock
+      instrument: site
+      key: transparency
+    - action: send_photo
+      url: /path/to/AllSkyCurrentImage.JPG
+  TransparencyLock:
+    description: manager_checklist.db list id 210
+    active: false
+    conditions:
+    - condition: transparency
+      below: 35.0
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: transparency
+    responses:
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: stop_all
+    - action: telescope
+      do: close_cover
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: site
+      key: transparency
+    - action: send_photo
+      url: /path/to/AllSkyCurrentImage.JPG

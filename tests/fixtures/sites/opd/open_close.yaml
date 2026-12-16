@@ -1,0 +1,160 @@
+# Sanitized copy of checklist/open_close.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  unlock_dome_on_sunset:
+    description: Unlock the dome on approach to sunset (does not open it)
+    run: always
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -1h
+    - condition: time
+      before: sunset
+      offset: +6h
+    - condition: flag
+      instrument: scheduler
+      is_not: operating
+    - condition: flag
+      instrument: dome
+      locked_with_key: sunup
+    responses:
+    - action: lamp
+      do: switch_off
+      lamp: /DomeLNA/dome40
+    - action: unlock
+      instrument: dome
+      key: sunup
+    - action: set_flag
+      instrument: dome
+      flag: ready
+  open_dome_at_sunset:
+    description: Open the dome at sunset and take evening flats
+    run: always
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -1h
+    - condition: dome
+      slit: closed
+    - condition: flag
+      instrument: site
+      is: ready
+    - condition: flag
+      instrument: dome
+      is_not: lock
+    - condition: flag
+      instrument: scheduler
+      is_not: operating
+    responses:
+    - action: lamp
+      do: switch_off
+      lamp: /DomeLNA/dome40
+    - action: set_flag
+      instrument: site
+      flag: ready
+    - action: set_flag
+      instrument: scheduler
+      flag: ready
+    - action: set_flag
+      instrument: dome
+      flag: ready
+    - action: telescope
+      do: unpark
+    - action: dome
+      do: open_slit
+    - action: dome
+      do: track
+    - action: send_photo
+      url: https://example.org/allsky340c.jpg
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+      message: LNA 40 cm - dome open for the night
+    - action: robobs
+      do: start
+  lock_dome_on_sunrise:
+    description: Close and lock the dome at sunrise, then take morning flats
+    conditions:
+    - condition: time
+      before: sunset
+      offset: -2h
+    - condition: time
+      after: sunrise
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: sunup
+    responses:
+    - action: stop_all
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: sunup
+    - action: dome
+      do: stand
+    - action: telescope
+      do: park
+    - action: send_photo
+      url: https://example.org/allsky340c.jpg
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+      message: LNA 40 cm - closed at sunrise
+    - action: configure_scheduler
+      file: /path/to/morning_calibs.yaml
+    - action: scheduler
+      do: start
+  lock_dome_at_hard_cutoff:
+    description: Hard cut-off - stop the night, close and lock the dome at 05:30 local
+    conditions:
+    - condition: time
+      after: 08:30
+    - condition: time
+      before: '12:00'
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: sunup
+    responses:
+    - action: stop_all
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: sunup
+    - action: telescope
+      do: park
+    - action: dome
+      do: stand
+    - action: send_photo
+      url: https://example.org/allsky340c.jpg
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+      message: LNA 40 cm - hard cut-off, closed at 05:30 local
+  park_telescope_after_flats:
+    description: Park the telescope and dome after the morning flats
+    conditions:
+    - condition: dome
+      slit: closed
+    - condition: time
+      after: sunrise
+      offset: -6m
+    - condition: flag
+      instrument: scheduler
+      is_not: operating
+    responses:
+    - action: lamp
+      do: switch_off
+      lamp: /DomeLNA/dome40
+    - action: dome
+      do: slew
+      azimuth: 106
+    - action: telescope
+      do: park

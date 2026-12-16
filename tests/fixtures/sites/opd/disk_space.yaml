@@ -1,0 +1,14 @@
+# Sanitized copy of checklist/disk_space.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  disk_space_check:
+    description: alarm if any local filesystem is more than 90% full
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -1h
+    responses:
+    - action: run_script
+      path: /path/to/check-disk-space.sh
+      timeout: 30s
+      quiet: true

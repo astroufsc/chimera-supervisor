@@ -1,0 +1,106 @@
+# Sanitized copy of checklist/operator_procedures.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  operator_lock:
+    description: Full shutdown and lock the dome with the operator key (manual)
+    responses:
+    - action: lock
+      instrument: dome
+      key: operator
+    - action: stop_all
+    - action: dome
+      do: close_slit
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+    - action: dome
+      do: slew
+      azimuth: 106
+    - action: telescope
+      do: park
+  operator_unlock:
+    description: Release the operator key and mark the dome ready (manual)
+    responses:
+    - action: unlock
+      instrument: dome
+      key: operator
+    - action: set_flag
+      instrument: dome
+      flag: ready
+  manual_mode:
+    description: Hand the telescope to manual control - stop all and lock (key manual)
+    responses:
+    - action: lock
+      instrument: dome
+      key: manual
+    - action: stop_all
+    - action: notify
+      message: LNA 40 cm - telescope set to MANUAL mode
+  manual_unlock:
+    description: Leave manual mode - release the manual key and mark ready
+    responses:
+    - action: unlock
+      instrument: dome
+      key: manual
+    - action: set_flag
+      instrument: dome
+      flag: ready
+  clear_queue_bad_weather:
+    description: Bad weather - drop PROJECTS from tonight's queue (manual)
+    responses:
+    - action: run_script
+      path: /path/to/clear_queue_badweather.sh
+      timeout: 10m
+    - action: notify
+      message: LNA 40 cm - bad-weather trim, PROJECTS removed from tonight's queue
+        (PROJECTS and timed PROJECTS kept)
+  get_conditions:
+    description: Send a current conditions snapshot (manual)
+    responses:
+    - action: send_photo
+      url: https://example.org/OutsideTempHistory.gif
+      message: LNA 40 cm - outside temperature
+    - action: send_photo
+      url: https://example.org/OutsideHumidityHistory.gif
+      message: LNA 40 cm - outside humidity
+    - action: send_photo
+      url: https://example.org/WindSpeedHistory.gif
+      message: LNA 40 cm - wind speed
+    - action: send_photo
+      url: https://example.org/allsky340c.jpg
+      message: All-sky camera - color
+    - action: send_photo
+      url: https://example.org/allsky_picole.jpg
+      message: All-sky camera - monochrome
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+      message: LNA 40 cm - dome interior camera
+  bootstrap_flags:
+    description: Mark all instrument flags ready after a fresh install/restart (manual)
+    responses:
+    - action: set_flag
+      instrument: site
+      flag: ready
+    - action: set_flag
+      instrument: dome
+      flag: ready
+    - action: set_flag
+      instrument: telescope
+      flag: ready
+    - action: set_flag
+      instrument: camera
+      flag: ready
+    - action: set_flag
+      instrument: scheduler
+      flag: ready
+    - action: set_flag
+      instrument: robobs
+      flag: ready
+    - action: notify
+      message: LNA 40 cm - flag board bootstrapped; the supervisor will open at the
+        next evening window.

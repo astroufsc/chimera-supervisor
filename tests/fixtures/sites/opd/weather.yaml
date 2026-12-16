@@ -1,0 +1,257 @@
+# Sanitized copy of checklist/weather.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  close_on_rain:
+    description: Rain with the dome open -> close, stop and lock the site (key rain)
+    conditions:
+    - condition: rain
+      state: raining
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: site
+      not_locked_with_key: rain
+    responses:
+    - action: dome
+      do: close_slit
+    - action: stop_all
+    - action: lock
+      instrument: site
+      key: rain
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+      message: LNA 40 cm - RAIN, dome closed and site locked
+  lock_on_rain:
+    description: Rain while closed -> hold the rain lock
+    conditions:
+    - condition: rain
+      state: raining
+    - condition: dome
+      slit: closed
+    - condition: flag
+      instrument: site
+      not_locked_with_key: rain
+    responses:
+    - action: lock
+      instrument: site
+      key: rain
+  unlock_rain:
+    description: No rain for 30 minutes -> release the rain lock
+    run: always
+    conditions:
+    - condition: rain
+      state: dry
+      for: 30m
+    - condition: flag
+      instrument: site
+      locked_with_key: rain
+    responses:
+    - action: unlock
+      instrument: site
+      key: rain
+    - action: set_flag
+      instrument: site
+      flag: ready
+    - action: set_flag
+      instrument: dome
+      flag: ready
+    - action: set_flag
+      instrument: scheduler
+      flag: ready
+  close_on_humidity:
+    description: Humidity above 98% with the dome open -> close and lock (key humidity)
+    conditions:
+    - condition: weather_station
+      station: 0
+      state: ok
+    - condition: humidity
+      above: 98
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: humidity
+    - condition: dome
+      slit: open
+    responses:
+    - action: dome
+      do: close_slit
+    - action: stop_all
+    - action: lock
+      instrument: dome
+      key: humidity
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+    - action: send_photo
+      url: https://example.org/OutsideHumidityHistory.gif
+      message: LNA 40 cm - closed on high humidity
+  lock_on_humidity:
+    description: Humidity above 98% while closed -> hold the humidity lock
+    conditions:
+    - condition: weather_station
+      station: 0
+      state: ok
+    - condition: humidity
+      above: 98
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: humidity
+    - condition: dome
+      slit: closed
+    responses:
+    - action: lock
+      instrument: dome
+      key: humidity
+  unlock_humidity:
+    description: Humidity below 97% for 15 minutes -> release the humidity lock
+    run: always
+    conditions:
+    - condition: humidity
+      below: 97
+      for: 15m
+    - condition: flag
+      instrument: dome
+      locked_with_key: humidity
+    responses:
+    - action: unlock
+      instrument: dome
+      key: humidity
+    - action: set_flag
+      instrument: dome
+      flag: ready
+  close_on_wind:
+    description: Wind above 16 m/s -> close everything and lock (key wind)
+    conditions:
+    - condition: weather_station
+      station: 0
+      state: ok
+    - condition: wind_speed
+      above: 16
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: wind
+    responses:
+    - action: stop_all
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: wind
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+    - action: send_photo
+      url: https://example.org/WindSpeedHistory.gif
+      message: LNA 40 cm - closed on high wind
+  unlock_wind:
+    description: Wind below 13 m/s for 1 hour -> release the wind lock
+    run: always
+    conditions:
+    - condition: wind_speed
+      below: 13
+      for: 1h
+    - condition: flag
+      instrument: dome
+      locked_with_key: wind
+    responses:
+    - action: unlock
+      instrument: dome
+      key: wind
+    - action: set_flag
+      instrument: dome
+      flag: ready
+  transparency_lock_day:
+    description: Transparency below 35% while closed -> lock the site
+    conditions:
+    - condition: transparency
+      below: 35
+    - condition: dome
+      slit: closed
+    - condition: flag
+      instrument: site
+      not_locked_with_key: transparency
+    responses:
+    - action: lock
+      instrument: site
+      key: transparency
+  transparency_unlock_day:
+    description: Transparency above 40% for 15 min while closed -> release the site
+      lock
+    conditions:
+    - condition: transparency
+      above: 40
+      for: 15m
+    - condition: dome
+      slit: closed
+    - condition: flag
+      instrument: site
+      locked_with_key: transparency
+    responses:
+    - action: unlock
+      instrument: site
+      key: transparency
+    - action: set_flag
+      instrument: site
+      flag: ready
+    - action: set_flag
+      instrument: dome
+      flag: ready
+  transparency_lock_night:
+    description: Transparency below 35% with the dome open -> stop and lock the site
+    conditions:
+    - condition: transparency
+      below: 35
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: site
+      not_locked_with_key: transparency
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: manual
+    responses:
+    - action: lock
+      instrument: site
+      key: transparency
+    - action: stop_all
+    - action: telescope
+      do: unpark
+    - action: send_photo
+      url: https://example.org/AAG_ImageCloudCondition.png
+      message: LNA 40 cm - low transparency, dome held
+  transparency_unlock_night:
+    description: Transparency above 40% for 15 min with the dome open -> resume
+    conditions:
+    - condition: transparency
+      above: 40
+      for: 15m
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: site
+      locked_with_key: transparency
+    - condition: flag
+      instrument: dome
+      not_locked_with_key: manual
+    responses:
+    - action: unlock
+      instrument: site
+      key: transparency
+    - action: set_flag
+      instrument: site
+      flag: ready
+    - action: set_flag
+      instrument: scheduler
+      flag: ready
+    - action: telescope
+      do: unpark
+    - action: dome
+      do: track
+    - action: robobs
+      do: start

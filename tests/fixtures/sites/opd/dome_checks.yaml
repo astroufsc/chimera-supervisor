@@ -1,0 +1,48 @@
+# Sanitized copy of checklist/dome_checks.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  test_lamp_on_evening:
+    description: Evening self-test - switch the flat lamp on
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -3h
+    - condition: time
+      before: sunset
+      offset: -2h55m
+    responses:
+    - action: notify
+      message: LNA 40 cm - testing the dome, lamp ON
+    - action: lamp
+      do: switch_on
+      lamp: /DomeLNA/dome40
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+      message: LNA 40 cm - lamp-on check (dome camera)
+    - action: run_script
+      path: /path/to/check_mirror_cover.sh
+      timeout: 180s
+  test_lamp_off_evening:
+    description: Evening self-test - switch the flat lamp off
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -2h54m
+    - condition: time
+      before: sunset
+      offset: -2h49m
+    responses:
+    - action: notify
+      message: LNA 40 cm - testing the dome, lamp OFF
+    - action: lamp
+      do: switch_off
+      lamp: /DomeLNA/dome40
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+      message: LNA 40 cm - lamp-off check (dome camera)
