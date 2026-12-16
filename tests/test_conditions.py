@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
 import datetime
+import os
+import time
 
 import pytest
 
@@ -45,9 +47,62 @@ def test_time_before_sunrise_with_offset():
 
 def test_time_fixed_hhmm():
     ctx = make_context()  # now is 03:00 UT
-    assert evaluate({"condition": "time", "after": "02:30"}, ctx).passed
-    assert not evaluate({"condition": "time", "after": "04:00"}, ctx).passed
-    assert evaluate({"condition": "time", "before": "04:00"}, ctx).passed
+    assert evaluate({"condition": "time", "after": "02:30 UT"}, ctx).passed
+    assert not evaluate({"condition": "time", "after": "04:00 UT"}, ctx).passed
+    assert evaluate({"condition": "time", "before": "04:00 UT"}, ctx).passed
+
+
+def test_time_refuses_a_clock_time_without_its_zone():
+    with pytest.raises(ConfigError, match='write "08:30 UT" or "08:30 local"'):
+        parse_condition({"condition": "time", "after": "08:30"}, "test")
+    for bad in ("08:30 BRT", "24:00 UT", "08:61 local", "08:30UT"):
+        with pytest.raises(ConfigError):
+            parse_condition({"condition": "time", "after": bad}, "test")
+
+
+def test_time_clock_reference_is_normalized():
+    condition = parse_condition({"condition": "time", "before": "8:30 ut"}, "test")
+    assert condition.to_config() == {"condition": "time", "before": "08:30 UT"}
+    condition = parse_condition({"condition": "time", "after": "05:30 LOCAL"}, "test")
+    assert condition.reference == "05:30 local"
+
+
+@pytest.fixture
+def host_zone():
+    """Set the host time zone (a POSIX TZ string) for one test."""
+    saved = os.environ.get("TZ")
+
+    def set_zone(name):
+        os.environ["TZ"] = name
+        time.tzset()
+
+    yield set_zone
+    if saved is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = saved
+    time.tzset()
+
+
+def test_time_local_clock_uses_the_host_zone(host_zone):
+    host_zone("<-03>3")
+    ctx = make_context()  # now is 03:00 UT, 00:00 local
+    assert evaluate({"condition": "time", "after": "02:30 UT"}, ctx).passed
+    assert not evaluate({"condition": "time", "after": "02:30 local"}, ctx).passed
+    assert evaluate({"condition": "time", "before": "00:30 local"}, ctx).passed
+    assert not evaluate({"condition": "time", "after": "00:30 local"}, ctx).passed
+
+
+def test_time_local_clock_follows_summer_time(host_zone):
+    # UTC-4, and UTC-3 from September to April
+    host_zone("<-04>4<-03>,M9.1.6/24,M4.1.6/24")
+    july = make_context(site=FakeSite(ut=datetime.datetime(2026, 7, 15, 3, 0)))
+    january = make_context(site=FakeSite(ut=datetime.datetime(2026, 1, 15, 3, 0)))
+    # 03:00 UT is 23:00 local on the 14th in July, 00:00 local in January
+    assert evaluate({"condition": "time", "after": "22:30 local"}, july).passed
+    assert not evaluate({"condition": "time", "after": "23:30 local"}, july).passed
+    assert evaluate({"condition": "time", "before": "00:30 local"}, january).passed
+    assert not evaluate({"condition": "time", "after": "00:30 local"}, january).passed
 
 
 def test_time_requires_exactly_one_direction():

@@ -135,19 +135,38 @@ _TIME_REFERENCES = {
     "sunrise_twilight_begin",
     "sunrise_twilight_end",
 }
-_HHMM = re.compile(r"^(?P<h>\d{1,2}):(?P<m>\d{2})$")
+#: a clock time names its zone: "08:30 UT" or "05:30 local"
+_CLOCK = re.compile(
+    r"^(?P<h>[01]?\d|2[0-3]):(?P<m>[0-5]\d)\s+(?P<zone>ut|local)$", re.IGNORECASE
+)
+_BARE_CLOCK = re.compile(r"^\d{1,2}:\d{2}$")
+
+
+def _clock_time(now: datetime.datetime, clock: re.Match) -> datetime.datetime:
+    """The clock time on the current date of its zone, as naive UTC.
+
+    ``local`` is the host's time zone, the one the chimera Site's
+    localtime() reports. Python reads a naive datetime as host time, so the
+    offset is the one in force at that time of that date.
+    """
+    hour, minute = int(clock["h"]), int(clock["m"])
+    if clock["zone"].lower() == "ut":
+        return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    local = now.replace(tzinfo=datetime.UTC).astimezone().replace(tzinfo=None)
+    local = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return naive_utc(local.astimezone(datetime.UTC))
 
 
 @dataclass(frozen=True)
 class TimeCondition(Condition):
-    """True when now is before/after a solar event (or fixed UT time) plus an
-    offset, e.g. ``after: sunset, offset: -2h`` = "within two hours of sunset
-    or later"."""
+    """True when now is before/after a solar event (or a clock time in UT or
+    local time) plus an offset, e.g. ``after: sunset, offset: -2h`` = "within
+    two hours of sunset or later"."""
 
     kind: ClassVar[str] = "time"
 
     when: str  # "after" | "before"
-    reference: str  # one of _TIME_REFERENCES or "HH:MM" (UT)
+    reference: str  # one of _TIME_REFERENCES, "HH:MM UT" or "HH:MM local"
     offset: datetime.timedelta = datetime.timedelta(0)
 
     @classmethod
@@ -159,11 +178,23 @@ class TimeCondition(Condition):
             allowed={"condition", "after", "before", "offset"},
         )
         when = one_of(cfg, {"after", "before"}, kind="condition: time", source=source)
-        reference = str(cfg[when]).strip().lower()
-        if reference not in _TIME_REFERENCES and not _HHMM.match(reference):
+        raw = str(cfg[when]).strip()
+        reference = raw.lower()
+        clock = _CLOCK.match(raw)
+        if clock:
+            zone = "UT" if clock["zone"].lower() == "ut" else "local"
+            reference = f"{int(clock['h']):02d}:{clock['m']} {zone}"
+        elif _BARE_CLOCK.match(raw):
+            raise ConfigError(
+                f"condition: time: {when}: a clock time names its zone: write "
+                f'"{raw} UT" or "{raw} local", got {cfg[when]!r}',
+                source=source,
+            )
+        elif reference not in _TIME_REFERENCES:
             raise ConfigError(
                 f"condition: time: {when}: expected one of {sorted(_TIME_REFERENCES)} "
-                f'or "HH:MM" (UT), got {cfg[when]!r}',
+                f'or a clock time such as "08:30 UT" or "05:30 local", '
+                f"got {cfg[when]!r}",
                 source=source,
             )
         offset = datetime.timedelta(0)
@@ -185,11 +216,9 @@ class TimeCondition(Condition):
     def _reference_time(self, ctx: Context) -> datetime.datetime:
         site = ctx.site
         now = ctx.utcnow()
-        match = _HHMM.match(self.reference)
-        if match:
-            return now.replace(
-                hour=int(match["h"]), minute=int(match["m"]), second=0, microsecond=0
-            )
+        clock = _CLOCK.match(self.reference)
+        if clock:
+            return _clock_time(now, clock)
         if self.reference == "sunset_twilight_end":
             # computed from the sunset instant, as the legacy TimeHandler did
             sunset = naive_utc(site.sunset(now.date()))

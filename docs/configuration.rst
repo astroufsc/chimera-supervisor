@@ -57,14 +57,22 @@ Anywhere a duration is accepted: ``"90s"``, ``"30m"``, ``"2h"``,
 Conditions
 ----------
 
-``time`` — before/after a solar event or a fixed UT time::
+``time`` — before/after a solar event or a clock time::
 
     - condition: time
       after: sunset            # or before:
       offset: -2h              # optional
+    - condition: time
+      before: "08:30 UT"       # or "05:30 local"
     # references: sunset, sunset_twilight_begin, sunset_twilight_end,
     #             sunrise, sunrise_twilight_begin, sunrise_twilight_end,
-    #             "HH:MM" (UT)
+    #             "HH:MM UT", "HH:MM local"
+
+  A clock time names its zone. ``UT`` is that time on the current UT date.
+  ``local`` is that time on the current date of the host's time zone, the
+  zone that the chimera ``Site`` reports as its local time, with summer time
+  when the zone has it. On a host that runs in UTC, ``local`` is UT. A
+  clock time without its zone, such as ``"08:30"``, is a load error.
 
 ``dome`` — slit/flap state::
 

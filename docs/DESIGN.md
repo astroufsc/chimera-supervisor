@@ -64,7 +64,7 @@ checklist:
     on_error: continue          # continue (default) | abort     [was: eager_response]
     conditions:                 # ALL must hold (AND); OR = write a second item
       - condition: time
-        after: sunset           # sunset|sunrise, *_twilight_begin|*_twilight_end, "HH:MM" UT
+        after: sunset           # sunset|sunrise, *_twilight_begin|*_twilight_end, "HH:MM UT"|"HH:MM local"
         offset: -2h             # "30m", "-2h", "1h30m", or plain hours (float)
       - condition: dome
         slit: closed            # slit/flap: open|closed
@@ -106,7 +106,7 @@ Full condition catalog (legacy `type`/`mode` → new form):
 | `CheckTime mode=±4` | `after/before: sunrise` |
 | `CheckTime mode=±5` | `after/before: sunrise_twilight_begin` |
 | `CheckTime mode=±6` | `after/before: sunrise_twilight_end` |
-| `CheckTime mode>6, time` | `after/before: "HH:MM"` |
+| `CheckTime mode>6, time` | `after/before: "HH:MM UT"` |
 | `CheckDome 0/1/2/3` | `condition: dome, slit: open/closed, flap: open/closed` |
 | `CheckTelescope ±1..±4` | `condition: telescope, state: [not_]parked/cover_open/cover_closed/[not_]slewing/[not_]tracking` |
 | `CheckTelescope ±5` | `state: m1_warmer_than_front_ring / m1_cooler_than_front_ring` |
