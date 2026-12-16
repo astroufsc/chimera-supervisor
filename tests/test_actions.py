@@ -135,6 +135,9 @@ def test_unlock_with_remaining_keys_does_not_raise():
     # partial release is not an ActionError (legacy tolerated it)
     run({"action": "unlock", "instrument": "dome", "key": "dew"}, ctx)
     assert ctx.flags.get_flag("dome") == Flag.LOCK
+    assert ctx.notifier.messages[-1] == (
+        "dome: released key 'dew', still locked with key(s) ['operator']"
+    )
 
 
 def test_notify_and_send_photo():

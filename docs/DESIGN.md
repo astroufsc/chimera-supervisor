@@ -278,7 +278,13 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 - `ask_operator` is a *condition* (blocks up to `timeout`, defaults to "No").
 - Instrument locking: an instrument may hold several named keys; every key
   must be released before the flag leaves `lock`. Same behavior as before,
-  now in `StateStore` with tests.
+  now in `StateStore` with tests. Releasing one key while others remain is
+  not an error: `unlock` returns the keys that still hold the lock, so
+  `chimera-supervisor unlock` exits 0 and `/unlock` names them.
+- Each flag method (`set_flag`, `lock`, `unlock`) does its reads and writes
+  under the store's lock and in one sqlite transaction. The engine and the
+  event watchers write flags from different threads, and a write that
+  decides from a read must not let another writer run in between.
 
 ### The snapshot
 
