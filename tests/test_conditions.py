@@ -335,6 +335,44 @@ def test_flag_lock_keys():
     ).passed
 
 
+def test_flag_locked_with_any():
+    ctx = make_context()
+    cfg = {
+        "condition": "flag",
+        "instrument": "dome",
+        "locked_with_any": ["sunup", "rain", "wind"],
+    }
+    result = evaluate(cfg, ctx)
+    assert not result.passed
+    assert result.message == "dome is not locked with any of 'sunup', 'rain', 'wind'"
+
+    # a key outside the list does not count
+    ctx.flags.lock("dome", "manual")
+    assert not evaluate(cfg, ctx).passed
+
+    ctx.flags.lock("dome", "wind")
+    ctx.flags.lock("dome", "rain")
+    result = evaluate(cfg, ctx)
+    assert result.passed
+    assert result.message == "dome is locked with 'rain', 'wind'"
+
+
+def test_flag_locked_with_any_round_trips_through_config():
+    cfg = {"condition": "flag", "instrument": "dome", "locked_with_any": ["a", "b"]}
+    condition = parse_condition(cfg, "test")
+    assert condition.value == ("a", "b")
+    assert condition.to_config() == cfg
+
+
+@pytest.mark.parametrize("keys", ["rain", [], None, {"rain": 1}, ["rain", None]])
+def test_flag_locked_with_any_needs_a_list_of_keys(keys):
+    with pytest.raises(ConfigError, match="locked_with_any: expected a non-empty list"):
+        parse_condition(
+            {"condition": "flag", "instrument": "dome", "locked_with_any": keys},
+            "test",
+        )
+
+
 def test_ask_operator():
     ctx = make_context()
     ctx.notifier.answers = ["yes"]

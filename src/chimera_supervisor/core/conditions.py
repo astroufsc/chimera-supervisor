@@ -729,20 +729,24 @@ class RainCondition(Condition):
 
 @dataclass(frozen=True)
 class FlagCondition(Condition):
-    """Instrument operation flag test: ``is:``/``is_not:`` a flag name, or
-    ``locked_with_key:``/``not_locked_with_key:`` a lock key."""
+    """Instrument operation flag test: ``is:``/``is_not:`` a flag name,
+    ``locked_with_key:``/``not_locked_with_key:`` a lock key, or
+    ``locked_with_any:`` a list of lock keys, of which at least one is held."""
 
     kind: ClassVar[str] = "flag"
 
     instrument: str
-    test: str  # "is" | "is_not" | "locked_with_key" | "not_locked_with_key"
-    value: str
+    # "is" | "is_not" | "locked_with_key" | "not_locked_with_key" |
+    # "locked_with_any"
+    test: str
+    value: str | tuple[str, ...]  # a tuple of keys for locked_with_any
 
     _TESTS: ClassVar[set[str]] = {
         "is",
         "is_not",
         "locked_with_key",
         "not_locked_with_key",
+        "locked_with_any",
     }
 
     @classmethod
@@ -763,6 +767,19 @@ class FlagCondition(Condition):
                     f"condition: flag: unknown instrument flag {cfg[test]!r}",
                     source=source,
                 ) from None
+        elif test == "locked_with_any":
+            keys = cfg[test]
+            if (
+                not isinstance(keys, list)
+                or not keys
+                or not all(isinstance(key, str) for key in keys)
+            ):
+                raise ConfigError(
+                    "condition: flag: locked_with_any: expected a non-empty list"
+                    f" of lock keys, got {keys!r}",
+                    source=source,
+                )
+            value = tuple(keys)
         else:
             value = as_str(cfg[test], kind="condition: flag", key=test, source=source)
         instrument = as_str(
@@ -774,7 +791,9 @@ class FlagCondition(Condition):
         return {
             "condition": self.kind,
             "instrument": self.instrument,
-            self.test: self.value,
+            self.test: list(self.value)
+            if isinstance(self.value, tuple)
+            else self.value,
         }
 
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
@@ -784,6 +803,19 @@ class FlagCondition(Condition):
             wanted = InstrumentOperationFlag.parse(self.value)
             passed = (current == wanted) if self.test == "is" else (current != wanted)
             return Result(passed, f"{self.instrument} flag is {current}")
+        if self.test == "locked_with_any":
+            held = [key for key in self.value if flags.has_key(self.instrument, key)]
+            if held:
+                return Result(
+                    True,
+                    f"{self.instrument} is locked with "
+                    + ", ".join(repr(key) for key in held),
+                )
+            return Result(
+                False,
+                f"{self.instrument} is not locked with any of "
+                + ", ".join(repr(key) for key in self.value),
+            )
         locked = flags.has_key(self.instrument, self.value)
         passed = locked if self.test == "locked_with_key" else not locked
         return Result(
