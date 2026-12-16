@@ -19,6 +19,7 @@ File shape
         menu: true|false               # default true; false hides it from /list
         run: on_change|always          # default on_change
         on_error: continue|abort       # default continue
+        safety: true|false             # default false
         conditions:                    # optional; omit for manual procedures
           - condition: <kind>
             ...
@@ -37,6 +38,11 @@ Semantics
 * ``on_error: continue`` runs the remaining responses even if one fails
   (close-down lists must try everything); ``abort`` stops at the first
   failure (don't take flats if the dome didn't open).
+* ``safety`` must be ``true`` or ``false``; any other value is a load
+  error. ``chimera-supervisor validate`` gives the number of items with
+  ``safety: true`` in each file, ``chimera-supervisor items`` marks them
+  ``[safety]``, and the reload message counts them. Once the engine uses
+  the key, these items are evaluated as described in ``docs/DESIGN.md``.
 * Items without ``conditions`` never run automatically; trigger them with
   ``chimera-supervisor run <item>`` or Telegram ``/run <item>`` / ``/list``.
 * ``menu: false`` keeps such an item runnable by name but off the ``/list``
