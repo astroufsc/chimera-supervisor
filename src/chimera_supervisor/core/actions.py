@@ -127,14 +127,22 @@ def _guarded_open(ctx: Context, instrument: str, is_done, do_open, what: str) ->
 
 def _guarded_close(ctx: Context, instrument: str, is_open, do_close, what: str) -> None:
     """Close something regardless of flag bookkeeping problems (legacy
-    closeFunc semantics: closing must always be attempted)."""
+    closeFunc semantics: closing must always be attempted).
+
+    The close is skipped only when ``is_open()`` answers that it is already
+    closed. A failed read leaves the state unknown, so the close is sent."""
     try:
         if ctx.flags.get_flag(instrument) == Flag.OPERATING:
             ctx.flags.set_flag(instrument, Flag.READY)
     except Exception as e:
         _broadcast(ctx, str(e))
     try:
-        if is_open():
+        needs_close = is_open()
+    except Exception as e:
+        ctx.log.warning("could not read state before %s, closing anyway: %s", what, e)
+        needs_close = True
+    try:
+        if needs_close:
             do_close()
     except Exception as e:
         _broadcast(ctx, f"Could not {what}! ({e})")

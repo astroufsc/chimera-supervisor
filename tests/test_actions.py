@@ -41,6 +41,28 @@ def test_dome_close_slit_always_closes():
     assert ctx.flags.get_flag("dome") == Flag.READY
 
 
+def test_dome_close_slit_skipped_when_closed():
+    ctx = make_context()
+    run({"action": "dome", "do": "close_slit"}, ctx)
+    assert "close_slit" not in ctx.domes[0].calls
+
+
+def test_dome_close_slit_sent_after_failed_read(caplog):
+    ctx = make_context()
+    dome = ctx.domes[0]
+    dome.slit_open = True
+
+    def failed_read():
+        raise TimeoutError("slit position unknown")
+
+    dome.is_slit_open = failed_read
+    with caplog.at_level("WARNING", logger=ctx.log.name):
+        run({"action": "dome", "do": "close_slit"}, ctx)
+    assert dome.calls == ["close_slit"]
+    assert not dome.slit_open
+    assert "slit position unknown" in caplog.text
+
+
 def test_dome_slew_to_azimuth():
     ctx = make_context()
     run({"action": "dome", "do": "slew", "azimuth": 90}, ctx)

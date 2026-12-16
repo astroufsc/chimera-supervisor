@@ -143,7 +143,9 @@ Actions
 
   ``open_slit``/``open_flap`` are refused unless the flag board allows
   opening (dome and site flags ``ready``/``operating``); closing is always
-  attempted, whatever the flags say.
+  attempted, whatever the flags say. ``close_slit`` is skipped only when the
+  dome answers that the slit is closed: if the read of the slit state fails,
+  the close is sent anyway.
 
 ``telescope``::
 
