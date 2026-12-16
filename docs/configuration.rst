@@ -123,6 +123,15 @@ what rain later does to the humidity or the cloud cover::
     - condition: flag
       instrument: dome
       locked_with_key: dew     # or not_locked_with_key:
+    - condition: flag
+      instrument: dome
+      locked_with_any: [sunup, operator, rain, humidity, wind]
+
+  ``locked_with_any:`` passes when the instrument holds at least one of the
+  listed lock keys, and its message names the keys that are held. With it,
+  one item can cover every lock key that requires a closed dome. The value
+  must be a non-empty list of keys: a single key that is not in a list, or an
+  empty list, is a configuration error.
 
 ``ask_operator`` — ask via the notifier (Telegram); passes on "yes"::
 
