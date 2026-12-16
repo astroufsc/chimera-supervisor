@@ -141,6 +141,32 @@ what rain later does to the humidity or the cloud cover::
   or none has a rain sensor — the unsafe reading wins in both directions:
   ``raining`` passes and ``dry`` fails.
 
+``scheduler`` — the state of the chimera scheduler, as read in the
+snapshot of the cycle::
+
+    - condition: scheduler
+      state: busy              # one state, or a list: [off, idle]
+    # states: off, start, idle, busy, stop, stopping, shutdown
+
+  Passes while the first configured scheduler is in one of the states. A
+  name is accepted in any case, and an unknown name is a load error. YAML
+  reads a bare ``off`` as false, and the condition takes false as ``off``.
+
+``robobs`` — whether robobs runs, from its ``is_running()``, as read in the
+snapshot of the cycle::
+
+    - condition: robobs
+      running: true            # true | false
+
+  ``is_running()`` is true while robobs is switched on and its machine
+  thread is alive. The first configured robobs is read.
+
+  When the snapshot has no answer for these reads (the read failed or did
+  not answer within ``read_timeout``, or there is no snapshot in the cycle),
+  both conditions are unknown, with the reason in their message. A
+  ``scheduler`` or ``robobs`` role that is not configured gives the same
+  error as a missing dome or telescope.
+
 ``flag`` — instrument operation flags and lock keys::
 
     - condition: flag

@@ -28,6 +28,7 @@ from chimera_supervisor.core.durations import format_duration, parse_duration
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag
 from chimera_supervisor.core.parsing import (
+    as_bool,
     as_choice,
     as_float,
     as_int,
@@ -721,6 +722,111 @@ class RainCondition(Condition):
         # see WeatherThresholdCondition.reset
         if self.duration is not None:
             memory.set(None)
+
+
+# --------------------------------------------------------------------------
+# scheduler and robobs, as read in the snapshot
+# --------------------------------------------------------------------------
+
+#: the values of the chimera scheduler's State enum
+#: (chimera.controllers.scheduler.states.State)
+SCHEDULER_STATES = ("OFF", "START", "IDLE", "BUSY", "STOP", "STOPPING", "SHUTDOWN")
+
+
+def _live_value(ctx: Context, role: str, key: str) -> tuple[Any, str | None]:
+    """The value of ``key`` for the first instrument of ``role`` in this
+    cycle's snapshot, and the reason when it is unknown."""
+    if ctx.snapshot is None:
+        return None, "no snapshot of the instruments in this cycle"
+    reading = ctx.snapshot.require(role)[key]
+    return reading.value, reading.error
+
+
+@dataclass(frozen=True)
+class SchedulerCondition(Condition):
+    """``state:`` a scheduler state or a list of states; passes while the
+    first scheduler is in one of them."""
+
+    kind: ClassVar[str] = "scheduler"
+
+    states: tuple[str, ...]
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "SchedulerCondition":
+        label = "condition: scheduler"
+        check_keys(
+            cfg,
+            kind=label,
+            source=source,
+            allowed={"condition", "state"},
+            required={"state"},
+        )
+        raw = cfg["state"]
+        values = raw if isinstance(raw, list) else [raw]
+        if not values:
+            raise ConfigError(f"{label}: state: the list is empty", source=source)
+        states = []
+        for value in values:
+            # YAML reads a bare ``off`` as false
+            state = "OFF" if value is False else str(value).strip().upper()
+            if state not in SCHEDULER_STATES:
+                raise ConfigError(
+                    f"{label}: state: expected one of "
+                    f"{[s.lower() for s in SCHEDULER_STATES]}, got {value!r}",
+                    source=source,
+                )
+            states.append(state)
+        return cls(states=tuple(states))
+
+    def to_config(self) -> dict:
+        states = [state.lower() for state in self.states]
+        return {
+            "condition": self.kind,
+            "state": states[0] if len(states) == 1 else states,
+        }
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        value, error = _live_value(ctx, "schedulers", "state")
+        if error is not None:
+            return Result(None, f"scheduler state is unknown: {error}")
+        state = str(value).upper()
+        return Result(state in self.states, f"scheduler is {state}")
+
+
+@dataclass(frozen=True)
+class RobObsCondition(Condition):
+    """``running: true|false``, from ``is_running()`` of the first robobs."""
+
+    kind: ClassVar[str] = "robobs"
+
+    running: bool
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "RobObsCondition":
+        label = "condition: robobs"
+        check_keys(
+            cfg,
+            kind=label,
+            source=source,
+            allowed={"condition", "running"},
+            required={"running"},
+        )
+        return cls(
+            running=as_bool(cfg["running"], kind=label, key="running", source=source)
+        )
+
+    def to_config(self) -> dict:
+        return {"condition": self.kind, "running": self.running}
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        value, error = _live_value(ctx, "robobs", "running")
+        if error is not None:
+            return Result(None, f"robobs state is unknown: {error}")
+        running = bool(value)
+        return Result(
+            running == self.running,
+            f"robobs is {'running' if running else 'not running'}",
+        )
 
 
 # --------------------------------------------------------------------------

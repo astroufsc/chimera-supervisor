@@ -300,6 +300,10 @@ conditions can compare its values instead of calling the instruments.
   `ctx.require(role)` does.
 - `READS` in `core/snapshot.py` lists the keys of each role, with the
   function that reads each one. To read a new value, add a line there.
+- The `scheduler` and `robobs` conditions compare the snapshot's
+  scheduler `state` (a value of the core scheduler's `State` enum) and the
+  robobs `running` (its `is_running()`). They make no call, and an unknown
+  reading makes them unknown.
 - Each cycle logs, at debug level, how long the snapshot took. A failed
   read is logged as a warning when its error starts or changes, and once
   when it reads again.

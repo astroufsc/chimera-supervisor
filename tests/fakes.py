@@ -223,10 +223,14 @@ class FakeStartStop:
 
     def __init__(self):
         self.status = "IDLE"
+        self.running = False
         self.calls: list[str] = []
 
     def state(self):
         return self.status
+
+    def is_running(self):
+        return self.running
 
     def start(self):
         self.calls.append("start")
