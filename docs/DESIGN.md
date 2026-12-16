@@ -172,7 +172,8 @@ photo_verify_ssl:        NEW  verify TLS on send_photo fetches (default True;
 freq:                    unchanged (Hz)
 max_weather_age:         was max_mins (minutes)
 weather_quantities:      NEW  station name or location -> the quantities taken from it
-proxy_timeout:           NEW  bound on each call through the command proxies (s, default 300)
+proxy_timeout:           NEW  bound on each call through the command proxies and on the wait
+                              for the command lock (s, default 300)
 read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
 safety_period:           NEW  time between two cycles of the safety loop (s, default 10)
 safety_read_timeout:     NEW  bound on the reads of the safety snapshot (s, default 5)
@@ -333,6 +334,19 @@ that takes long never delays a safety item.
   it ends, the same response fails at once, so a hung response never runs
   twice. The safety engine runs its responses on the safety loop itself,
   with no deadline.
+- One lock, `CommandLock` in `core/commands.py`, lets one dome or
+  telescope command run at a time, from either loop or a response thread
+  of the main loop. The `dome` and `telescope` actions and the tracking
+  stop of `stop_all` hold it while they command the instruments. The
+  controller makes one lock and puts it on every context as
+  `ctx.commands`, so both engines share it, also after a reload. A
+  command waits for the command that runs at most `proxy_timeout`
+  seconds, the timeout of that command's proxy. A close, a park or a stop
+  (`close_slit`, `close_flap`, `close_cover`, `park`, `stop_tracking`)
+  goes before every other waiting command, and when the command that runs
+  has not ended after that wait, it runs anyway, with a warning in the
+  log. Any other command that waits that long fails, and its item retries
+  after its backoff.
 - Each engine keeps the retries and the unknown results of its own items,
   so each item has one backoff, on one thread.
 - The two loops write the state store from two threads. Each flag method

@@ -116,6 +116,11 @@ bounds each response there:
   cannot be stopped: it runs on in the background, and until it ends the
   same response fails at once instead of starting again.
 
+The two loops send one dome or telescope command at a time. A command
+waits for the one that runs at most ``proxy_timeout`` seconds. A close, a
+park or a stop of the tracking goes before the other waiting commands, and
+after that wait it runs anyway. Any other command fails after that wait.
+
 Weather data
 ------------
 

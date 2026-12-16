@@ -28,6 +28,7 @@ from chimera.interfaces.telescope import TelescopeStatus
 from chimera_supervisor.core import checklist, snapshot, weather
 from chimera_supervisor.core.actions import Action
 from chimera_supervisor.core.checklist import ChecklistItem
+from chimera_supervisor.core.commands import CommandLock
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.engine import Engine, Observer
 from chimera_supervisor.core.exceptions import CheckAbortedError, ConfigError
@@ -140,6 +141,9 @@ class Supervisor(ChimeraObject):
         # the jobs of the main loop, in their order: the responses that the
         # safety engine hands off, the items run by name and the event hooks
         self._jobs: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        # one lock for the dome and telescope commands of both loops; every
+        # context gets this one, also after a reload
+        self._commands = CommandLock()
         self._main_loop: Loop | None = None
         self._safety_loop: Loop | None = None
 
@@ -510,6 +514,9 @@ class Supervisor(ChimeraObject):
 
     def _build_context(self) -> Context:
         read_timeout = float(self["read_timeout"])
+        # a command waits for the one before it at most as long as a
+        # command proxy waits for its answer
+        self._commands.timeout = float(self["proxy_timeout"])
         readers = {
             attribute: self._proxies(role, read_timeout)
             for role, attribute in _ROLE_CONTEXT_ATTR.items()
@@ -525,6 +532,7 @@ class Supervisor(ChimeraObject):
             robobs=self._proxies("robobs"),
             flags=self.store,
             notifier=self.notifier,
+            commands=self._commands,
             log=self.log,
             readers=readers,
             read_timeout=read_timeout,

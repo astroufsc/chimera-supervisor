@@ -12,10 +12,18 @@ from chimera.controllers.scheduler.status import SchedulerStatus
 
 from chimera_supervisor.controllers.supervisor import Supervisor
 from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 from chimera_supervisor.notification import RecordingNotifier
 from chimera_supervisor.persistence.state import StateStore
 
-from .fakes import FakeDome, FakeSite, FakeSwitch, FakeTelescope, FakeWeatherStation
+from .fakes import (
+    FakeDome,
+    FakeSite,
+    FakeSwitch,
+    FakeTelescope,
+    FakeWeatherStation,
+    SlowDome,
+)
 
 CLOSE_ON_RAIN = """
 close_on_rain:
@@ -359,3 +367,38 @@ def test_a_response_past_its_deadline_is_alerted_and_the_main_loop_goes_on(
         "[slow_procedure] response fan failed: an earlier run passed its deadline "
         "and still runs"
     ) in logged
+
+
+def test_a_safety_close_waits_for_the_dome_command_of_a_procedure(observatory, caplog):
+    dome = observatory.instruments["/Dome/0"] = SlowDome()
+    supervisor = observatory(
+        CLOSE_ON_RAIN
+        + """
+open_dome:
+  responses:
+    - action: dome
+      do: open_slit
+"""
+    )
+    supervisor.store.set_flag("site", Flag.READY)
+    supervisor.store.set_flag("dome", Flag.READY)
+
+    try:
+        supervisor.run_action("open_dome")
+        assert dome.moving.wait(3)
+        with caplog.at_level(logging.INFO, logger=supervisor.log.name):
+            observatory.instruments["/Weather/0"].values["raining"] = True
+            # the safety loop sees rain on the open slit, and its close waits
+            # for the open that runs on the main loop
+            assert wait_for(
+                lambda: any(
+                    r.getMessage().startswith("[close_on_rain] conditions passed")
+                    for r in caplog.records
+                )
+            )
+            time.sleep(0.2)
+        assert dome.calls == ["open_slit"]
+    finally:
+        dome.release.set()
+    assert wait_for(lambda: dome.calls == ["open_slit", "close_slit"])
+    assert wait_for(lambda: "'open_dome' finished." in supervisor.notifier.messages)

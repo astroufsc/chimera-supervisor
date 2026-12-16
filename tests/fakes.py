@@ -4,6 +4,7 @@
 """Lightweight instrument fakes for the test suite (no chimera bus needed)."""
 
 import datetime
+import threading
 
 from chimera_supervisor.core import snapshot
 from chimera_supervisor.core.context import Context
@@ -89,6 +90,20 @@ class FakeDome:
     def slew_to_az(self, az):
         self.calls.append(f"slew_to_az:{az:.1f}")
         self.azimuth = az
+
+
+class SlowDome(FakeDome):
+    """A dome whose slit opens until the test releases it."""
+
+    def __init__(self):
+        super().__init__()
+        self.moving = threading.Event()
+        self.release = threading.Event()
+
+    def open_slit(self):
+        super().open_slit()
+        self.moving.set()
+        self.release.wait(10)
 
 
 class FakeTelescope:
