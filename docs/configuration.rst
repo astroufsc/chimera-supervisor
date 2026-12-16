@@ -349,3 +349,29 @@ matching chimera event arrives, on the queue of the main loop:
 * ``on_object_too_low`` — telescope tracking stopped with
   ``OBJECT_TOO_LOW`` (the 1.x behavior of force-restarting robobs is gone;
   define this item to choose the reaction).
+
+Heartbeat
+---------
+
+After each checklist cycle the Supervisor controller rewrites its heartbeat
+file with one line, the host's UTC time and the number of the cycle since
+the start::
+
+    YYYY-MM-DDTHH:MM:SSZ CYCLE
+
+The file is written to a temporary file and renamed, so a reader never sees
+half a line. A check outside chimera, for example a systemd timer, reads the
+time and alerts when it is older than a few cycle periods (``1 / freq``
+seconds each): then the engine loop has died or hangs. A cycle that fails
+still writes the heartbeat. While the checklist is stopped
+(``chimera-supervisor stop``) no cycle runs, so the heartbeat gets old.
+
+The path is a key of the controller in the chimera configuration::
+
+    - type: Supervisor
+      name: main
+      state_db: /home/chimera/state/supervisor_state.db
+      heartbeat_file: /home/chimera/state/supervisor_heartbeat
+
+Without ``heartbeat_file`` the file is ``supervisor_heartbeat`` in the
+directory of ``state_db``.

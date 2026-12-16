@@ -99,6 +99,7 @@ def observatory(tmp_path):
         supervisor = Supervisor()
         supervisor["checklist_dir"] = str(tmp_path)
         supervisor["safety_period"] = 0.02
+        supervisor._heartbeat_path = str(tmp_path / "supervisor_heartbeat")
         supervisor.store = StateStore(":memory:")
         supervisor.notifier = ThreadNotifier()
         supervisor._locations = {
