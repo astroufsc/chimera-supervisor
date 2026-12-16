@@ -14,7 +14,7 @@ from chimera_supervisor.core.exceptions import ConfigError, RoleUnavailableError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 from chimera_supervisor.core.snapshot import Reading, Snapshot
 
-from .fakes import UT, FakeSite, make_context
+from .fakes import UT, FakeSite, FakeWeatherStation, make_context
 
 
 def evaluate(cfg, ctx, memory=None):
@@ -220,15 +220,16 @@ def test_dew_gap_below():
     assert not evaluate({"condition": "dew_gap", "below": 4}, ctx).passed
 
 
-def test_stale_data_is_fail_safe():
+def test_no_fresh_data_is_unknown_and_forgets_the_streak():
     ctx = make_context()
     ctx.weather_stations[0].stale = True
-    # bare threshold: assume the weather is bad
-    assert evaluate({"condition": "wind_speed", "above": 15}, ctx).passed
-    # duration threshold (reopen-style): never pass on stale data
-    assert not evaluate(
-        {"condition": "wind_speed", "below": 15, "for": "1h"}, ctx
-    ).passed
+    result = evaluate({"condition": "wind_speed", "above": 15}, ctx)
+    assert result == (None, "no fresh wind speed: station 0: stale")
+    memory = TransientMemory()
+    memory.set(ctx.utcnow() - datetime.timedelta(hours=2))
+    cfg = {"condition": "wind_speed", "below": 15, "for": "1h"}
+    assert evaluate(cfg, ctx, memory).passed is None
+    assert memory.get() is None
 
 
 def test_duration_threshold_requires_elapsed_time():
@@ -260,27 +261,36 @@ def test_duration_threshold_resets_when_comparison_breaks():
     assert memory.get() == ctx.utcnow()  # clock restarted
 
 
+def stations(ctx, *fakes):
+    """Replace the weather stations, for the commands and the reads."""
+    ctx.weather_stations = list(fakes)
+    ctx.readers["weather_stations"] = list(fakes)
+
+
 def test_second_station_used_when_first_is_stale():
     ctx = make_context()
-    from .fakes import FakeWeatherStation
-
-    ctx.weather_stations[0].stale = True
-    ctx.weather_stations.append(FakeWeatherStation(humidity=95.0))
+    stale = FakeWeatherStation(humidity=20.0)
+    stale.stale = True
+    stations(ctx, stale, FakeWeatherStation(humidity=95.0))
     assert evaluate({"condition": "humidity", "above": 90}, ctx).passed
+    assert not evaluate({"condition": "humidity", "below": 90}, ctx).passed
 
 
 def test_nan_reading_is_treated_as_unavailable():
     # A station without a given sensor reports NaN (chimera convention);
     # it must be skipped, not silently compared (NaN comparisons are false).
     ctx = make_context()
-    from .fakes import FakeWeatherStation
-
-    ctx.weather_stations[0].stale = True
-    ctx.weather_stations.append(FakeWeatherStation(humidity=float("nan")))
-    # no usable humidity anywhere: bare threshold fail-safes to unsafe
-    assert evaluate({"condition": "humidity", "above": 90}, ctx).passed
+    stale = FakeWeatherStation()
+    stale.stale = True
+    nan = FakeWeatherStation(humidity=float("nan"))
+    stations(ctx, stale, nan)
+    result = evaluate({"condition": "humidity", "above": 90}, ctx)
+    assert result.passed is None
+    assert "station 1: humidity unknown (ValueError: not a number (NaN))" in (
+        result.message
+    )
     # ... and a fresh station AFTER the NaN one is still found
-    ctx.weather_stations.append(FakeWeatherStation(humidity=95.0))
+    stations(ctx, stale, nan, FakeWeatherStation(humidity=95.0))
     assert evaluate({"condition": "humidity", "above": 90}, ctx).passed
     assert not evaluate({"condition": "humidity", "below": 90}, ctx).passed
 
@@ -298,24 +308,19 @@ def test_rain_state_raining_and_dry():
 
 def test_rain_station_without_sensor_is_skipped():
     ctx = make_context()
-    from .fakes import FakeWeatherStation
-
-    ctx.weather_stations[0].values["raining"] = None  # no rain sensor here
-    ctx.weather_stations.append(FakeWeatherStation(raining=True))
+    stations(ctx, FakeWeatherStation(raining=None), FakeWeatherStation(raining=True))
     assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
 
 
-def test_rain_fail_safe_when_no_station_answers():
-    # every station stale or sensorless: assume the worst in both directions,
-    # so a dead sensor closes the site and never releases it
+def test_rain_is_unknown_when_no_station_answers():
     ctx = make_context()
     ctx.weather_stations[0].stale = True
-    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
-    assert not evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed is None
+    assert evaluate({"condition": "rain", "state": "dry"}, ctx).passed is None
     ctx.weather_stations[0].stale = False
     ctx.weather_stations[0].values["raining"] = None
-    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
-    assert not evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed is None
+    assert evaluate({"condition": "rain", "state": "dry"}, ctx).passed is None
 
 
 def test_rain_dry_for_duration_needs_the_full_streak():

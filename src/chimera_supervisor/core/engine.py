@@ -14,6 +14,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from chimera_supervisor.core import weather
 from chimera_supervisor.core.actions import Action
 from chimera_supervisor.core.checklist import ChecklistItem
 from chimera_supervisor.core.conditions import Condition, Result
@@ -92,6 +93,7 @@ class Engine:
         #: item name -> failure streak, for the items whose responses failed
         self._retries: dict[str, _Retry] = {}
         self._reader = SnapshotReader(self.log)
+        self._stations = weather.StationLog(self.log)
 
     # ------------------------------------------------------------------
 
@@ -151,11 +153,13 @@ class Engine:
 
     def take_snapshot(self) -> Snapshot:
         """Read the instruments once into ``ctx.snapshot``, at the cycle
-        time.  If the cycle time cannot be read, ``ctx.snapshot`` is None."""
+        time, and log the weather stations that the conditions set aside.
+        If the cycle time cannot be read, ``ctx.snapshot`` is None."""
         self.ctx.snapshot = None
         self.ctx.snapshot = self._reader.read(
             self.ctx.readers, self.ctx.utcnow(), self.ctx.read_timeout
         )
+        self._stations.update(self.ctx)
         return self.ctx.snapshot
 
     def evaluate_item(self, item: ChecklistItem) -> bool | None:

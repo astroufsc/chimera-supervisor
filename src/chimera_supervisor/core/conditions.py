@@ -24,6 +24,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, ClassVar, NamedTuple, Protocol
 
+from chimera_supervisor.core import weather
 from chimera_supervisor.core.context import Context, naive_utc
 from chimera_supervisor.core.durations import format_duration, parse_duration
 from chimera_supervisor.core.exceptions import ConfigError
@@ -381,38 +382,10 @@ class TelescopeCondition(Condition):
         return Result(passed, f"M1 - FrontRing temperature difference: {delta:+.2f} C")
 
 
-def _last_measurement(ws: Any) -> datetime.datetime | None:
-    """Return the station's last measurement time as naive UTC, or None."""
-    try:
-        stamp = ws.get_last_measurement_time()
-    except Exception:
-        return None
-    if stamp is None:
-        return None
-    if isinstance(stamp, datetime.datetime):
-        return naive_utc(stamp)
-    try:
-        return naive_utc(datetime.datetime.fromisoformat(str(stamp)))
-    except ValueError:
-        return None
-
-
-def _is_fresh(ws: Any, ctx: Context) -> bool:
-    last = _last_measurement(ws)
-    if last is None:
-        return False
-    # the SITE clock, like every other time comparison in this module: with
-    # the host clock, a simulated or offset site reads every station
-    # permanently stale, and the fail-safe branches then hold the dome shut
-    # all night (bare thresholds -> True, `for:` thresholds -> False).
-    now = ctx.utcnow()
-    return now - last < ctx.max_weather_age
-
-
 @dataclass(frozen=True)
 class WeatherStationCondition(Condition):
     """Health of one weather station: ``state: ok`` (fresh data) or
-    ``state: stale`` (no fresh data)."""
+    ``state: stale`` (no fresh data, see core.weather)."""
 
     kind: ClassVar[str] = "weather_station"
 
@@ -446,16 +419,21 @@ class WeatherStationCondition(Condition):
         return {"condition": self.kind, "station": self.station, "state": self.state}
 
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
-        try:
-            ws = ctx.weather_stations[self.station]
-            fresh = _is_fresh(ws, ctx)
-        except Exception:
-            fresh = False
-        passed = fresh if self.state == "ok" else not fresh
+        snapshot = ctx.snapshot
+        if snapshot is None:
+            return Result(None, "no snapshot of the instruments in this cycle")
+        stations = snapshot.weather_stations
+        if 0 <= self.station < len(stations):
+            problem = weather.station_problem(
+                stations[self.station], snapshot.time, ctx.max_weather_age
+            )
+        else:
+            problem = "not configured"
+        passed = (problem is None) == (self.state == "ok")
         return Result(
             passed,
             f"weather station {self.station} data is "
-            f"{'fresh' if fresh else 'stale or unavailable'}",
+            f"{'fresh' if problem is None else f'not fresh: {problem}'}",
         )
 
 
@@ -472,27 +450,35 @@ class WeatherThresholdCondition(Condition):
     ``for: <duration>`` the comparison must hold continuously for that long
     (tracked across restarts); after passing, the timer restarts.
 
-    Fail-safe rule when no station has fresh data (same as legacy behavior):
-    a bare threshold passes (assume the weather is bad), a ``for:`` threshold
-    fails (never e.g. reopen the dome based on stale data).
+    The comparison takes the unsafe extreme of the fresh values of every
+    station (see core.weather), so a close fires on any station and a
+    release needs them all.  A quantity with no unsafe direction reads the
+    one station that the ``station:`` key names.  With no fresh value the
+    result is unknown, and a ``for:`` streak is forgotten.
     """
 
+    #: also the name of the quantity in core.weather
     kind: ClassVar[str] = ""
     quantity: ClassVar[str] = ""
     unit: ClassVar[str] = ""
+    #: the unsafe extreme: "highest" or "lowest"; None reads one station
+    worst: ClassVar[str | None] = "highest"
 
     above: float | None = None
     below: float | None = None
     duration: datetime.timedelta | None = None
+    station: int | None = None
 
     @classmethod
     def _from_config(cls, cfg: dict, source: str) -> "WeatherThresholdCondition":
         label = f"condition: {cls.kind}"
+        one_station = set() if cls.worst else {"station"}
         check_keys(
             cfg,
             kind=label,
             source=source,
-            allowed={"condition", "above", "below", "for"},
+            allowed={"condition", "above", "below", "for"} | one_station,
+            required=one_station,
         )
         which = one_of(cfg, {"above", "below"}, kind=label, source=source)
         threshold = as_float(cfg[which], kind=label, key=which, source=source)
@@ -502,14 +488,20 @@ class WeatherThresholdCondition(Condition):
                 duration = parse_duration(cfg["for"], default_unit="h")
             except ValueError as e:
                 raise ConfigError(f"{label}: for: {e}", source=source) from None
+        station = None
+        if one_station:
+            station = as_int(cfg["station"], kind=label, key="station", source=source)
         return cls(
             above=threshold if which == "above" else None,
             below=threshold if which == "below" else None,
             duration=duration,
+            station=station,
         )
 
     def to_config(self) -> dict:
         out: dict = {"condition": self.kind}
+        if self.station is not None:
+            out["station"] = self.station
         if self.above is not None:
             out["above"] = self.above
         if self.below is not None:
@@ -518,40 +510,23 @@ class WeatherThresholdCondition(Condition):
             out["for"] = format_duration(self.duration)
         return out
 
-    def _read(self, ws: Any) -> float:
-        """Read the measured quantity from one station (may raise)."""
-        raise NotImplementedError
-
-    def _read_first_fresh(self, ctx: Context) -> float | None:
-        for ws in ctx.weather_stations:
-            try:
-                if _is_fresh(ws, ctx):
-                    value = float(self._read(ws))
-                    # NaN is the chimera convention for "this station does not
-                    # measure this quantity" - skip it, never compare with it
-                    # (NaN comparisons are silently false).
-                    if math.isnan(value):
-                        continue
-                    return value
-            except Exception:
-                continue
-        return None
-
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
-        measured = self._read_first_fresh(ctx)
-        if measured is None:
-            if self.duration is None:
-                return Result(
-                    True, f"no fresh {self.quantity} data — assuming unsafe (fail-safe)"
-                )
-            return Result(False, f"no fresh {self.quantity} data — holding (fail-safe)")
+        found, reasons = weather.fresh_values(ctx, self.kind, self.station)
+        if not found:
+            self.reset(memory)
+            return Result(None, f"no fresh {self.quantity}: {'; '.join(reasons)}")
+        pick = min if self.worst == "lowest" else max
+        index, measured = pick(found, key=lambda pair: pair[1])
+        source = f"station {index}"
+        if len(found) > 1:
+            source += f", the {self.worst} of {len(found)}"
 
         if self.above is not None:
             holds = measured > self.above
-            comparison = f"{self.quantity} {measured:.2f}{self.unit} above {self.above:.2f}{self.unit}"
+            comparison = f"{self.quantity} {measured:.2f}{self.unit} ({source}) above {self.above:.2f}{self.unit}"
         else:
             holds = measured < self.below
-            comparison = f"{self.quantity} {measured:.2f}{self.unit} below {self.below:.2f}{self.unit}"
+            comparison = f"{self.quantity} {measured:.2f}{self.unit} ({source}) below {self.below:.2f}{self.unit}"
         if not holds:
             comparison = comparison.replace(" above ", " not above ").replace(
                 " below ", " not below "
@@ -595,17 +570,14 @@ class HumidityCondition(WeatherThresholdCondition):
     quantity: ClassVar[str] = "humidity"
     unit: ClassVar[str] = "%"
 
-    def _read(self, ws: Any) -> float:
-        return ws.humidity()
-
 
 class TemperatureCondition(WeatherThresholdCondition):
+    """Temperature has no unsafe direction, so it reads one station."""
+
     kind: ClassVar[str] = "temperature"
     quantity: ClassVar[str] = "temperature"
     unit: ClassVar[str] = " C"
-
-    def _read(self, ws: Any) -> float:
-        return ws.temperature()
+    worst: ClassVar[str | None] = None
 
 
 class WindSpeedCondition(WeatherThresholdCondition):
@@ -613,26 +585,18 @@ class WindSpeedCondition(WeatherThresholdCondition):
     quantity: ClassVar[str] = "wind speed"
     unit: ClassVar[str] = " m/s"
 
-    def _read(self, ws: Any) -> float:
-        return ws.wind_speed()
-
 
 class TransparencyCondition(WeatherThresholdCondition):
     kind: ClassVar[str] = "transparency"
     quantity: ClassVar[str] = "sky transparency"
     unit: ClassVar[str] = "%"
-
-    def _read(self, ws: Any) -> float:
-        return ws.sky_transparency()
+    worst: ClassVar[str | None] = "lowest"
 
 
 class DewPointCondition(WeatherThresholdCondition):
     kind: ClassVar[str] = "dew_point"
     quantity: ClassVar[str] = "dew point"
     unit: ClassVar[str] = " C"
-
-    def _read(self, ws: Any) -> float:
-        return ws.dew_point()
 
 
 class DewGapCondition(WeatherThresholdCondition):
@@ -642,17 +606,15 @@ class DewGapCondition(WeatherThresholdCondition):
     kind: ClassVar[str] = "dew_gap"
     quantity: ClassVar[str] = "temperature-dew point gap"
     unit: ClassVar[str] = " C"
-
-    def _read(self, ws: Any) -> float:
-        return ws.temperature() - ws.dew_point()
+    worst: ClassVar[str | None] = "lowest"
 
 
 @dataclass(frozen=True)
 class RainCondition(Condition):
-    """``state: raining`` (default) or ``dry``, from the first fresh station
-    implementing ``is_raining()``.  ``for:`` requires the state to hold that
-    long.  With no answer the unsafe reading wins: ``raining`` passes and
-    ``dry`` fails."""
+    """``state: raining`` (default) or ``dry``.  It rains when any fresh
+    station says so, and it is dry when every fresh station says so.
+    ``for:`` requires the state to hold that long.  With no fresh answer
+    the result is unknown, and a ``for:`` streak is forgotten."""
 
     kind: ClassVar[str] = "rain"
 
@@ -686,35 +648,18 @@ class RainCondition(Condition):
             out["for"] = format_duration(self.duration)
         return out
 
-    def _read_first_fresh(self, ctx: Context) -> bool | None:
-        for ws in ctx.weather_stations:
-            try:
-                if not _is_fresh(ws, ctx):
-                    continue
-                value = ws.is_raining()
-            except Exception:
-                # no rain sensor here; a later station may have one
-                continue
-            if value is not None:
-                return bool(value)
-        return None
-
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
-        raining = self._read_first_fresh(ctx)
-        if raining is None:
-            unsafe = self.state == "raining"
-            return Result(
-                unsafe,
-                "no fresh rain data — assuming "
-                + (
-                    "raining (fail-safe)"
-                    if unsafe
-                    else "raining, so not dry (fail-safe)"
-                ),
-            )
+        found, reasons = weather.fresh_values(ctx, "rain")
+        if not found:
+            self.reset(memory)
+            return Result(None, f"no fresh rain data: {'; '.join(reasons)}")
 
-        holds = raining if self.state == "raining" else not raining
-        observed = "raining" if raining else "dry"
+        wet = [str(index) for index, raining in found if raining]
+        holds = bool(wet) == (self.state == "raining")
+        if wet:
+            observed = f"raining at station {', '.join(wet)}"
+        else:
+            observed = f"dry at {len(found)} station(s)"
 
         if self.duration is None:
             return Result(holds, f"it is {observed}")

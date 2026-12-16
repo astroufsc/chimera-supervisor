@@ -112,7 +112,7 @@ Full condition catalog (legacy `type`/`mode` → new form):
 | `CheckTelescope ±5` | `state: m1_warmer_than_front_ring / m1_cooler_than_front_ring` |
 | `CheckWeatherStation mode 0/1, index` | `condition: weather_station, station: N, state: ok/stale` |
 | `CheckHumidity 0 / 1` | `condition: humidity, above: X` / `below: X, for: 1h` |
-| `CheckTemperature 0 / 1` | `condition: temperature, below: X` / `above: X, for: 1h` |
+| `CheckTemperature 0 / 1` | `condition: temperature, station: 0, below: X` / `above: X, for: 1h` |
 | `CheckWindSpeed 0 / 1` | `condition: wind_speed, above: X` / `below: X, for: 1h` |
 | `CheckTransparency 0 / 1` | `condition: transparency, below: X` / `above: X, for: 1h` |
 | `CheckDew 0 / 1 (tempdiff)` | `condition: dew_gap, below: X` / `above: X, for: 1h` (gap = T − T_dew) |
@@ -170,6 +170,7 @@ photo_verify_ssl:        NEW  verify TLS on send_photo fetches (default True;
                               private-network hosts are trusted regardless)
 freq:                    unchanged (Hz)
 max_weather_age:         was max_mins (minutes)
+weather_quantities:      NEW  station name or location -> the quantities taken from it
 proxy_timeout:           NEW  bound on each call through the command proxies (s, default 300)
 read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
 ```
@@ -232,8 +233,8 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 ## Engine semantics
 
 - A condition gives pass, fail or unknown. A condition that raises gives
-  unknown, with the exception in its message. Missing weather data keeps the
-  answers that the conditions give for it (see `docs/configuration.rst`).
+  unknown, with the exception in its message. Missing weather data makes a
+  weather condition unknown (see `docs/configuration.rst`).
 - Conditions are evaluated in order. The first failure stops the item, and
   the item fails (short-circuit AND). An unknown condition does not stop the
   item: if no later condition fails, the item is unknown. If every condition
@@ -307,6 +308,33 @@ their commands through the command proxies.
 - Each cycle logs, at debug level, how long the snapshot took. A failed
   read is logged as a warning when its error starts or changes, and once
   when it reads again.
+
+### Weather
+
+`core/weather.py` takes the weather values of a cycle from the stations in
+the snapshot. The weather conditions read nothing else.
+
+- A station is fresh when its time stamp (`measured_at`) is younger than
+  `max_weather_age` and at most `FUTURE_TOLERANCE` (2 min) ahead of the
+  snapshot time. A value counts when its read worked and it is inside
+  `RANGES`: humidity and transparency 0 to 100 %, temperature -60 to
+  60 °C, dew point -80 to 60 °C, wind speed 0 to 75 m/s.
+- The thresholds compare the unsafe extreme of the fresh values: the
+  highest humidity, wind speed and dew point, and the lowest transparency
+  and dew gap. It rains when any fresh station reports rain. A close then
+  fires on any station, and a release needs every station.
+- Temperature has no unsafe direction, so a `temperature` condition must
+  name one station (`station:`, an index like `weather_station`), and the
+  loader refuses it without one. The legacy converter gives
+  `CheckTemperature` station 0, with a warning.
+- With no fresh value the condition is unknown, with the reason of each
+  station, and a `for:` streak is forgotten.
+- `ctx.weather_quantities` (from the controller key `weather_quantities`)
+  says which quantities each station gives. The snapshot still reads every
+  quantity of every station: a read that fails is logged by the snapshot.
+- After each snapshot, `StationLog` logs each station that is stale or
+  ahead of the cycle time, and each value out of range, when that starts
+  or changes, and once when it is used again.
 
 ## Operator interfaces (Telegram now, Slack-ready)
 

@@ -73,9 +73,47 @@ value that fails or does not answer in time is unknown, and the failure is
 logged once when it starts or changes. Commands keep ``proxy_timeout``
 (seconds, default 300). ``docs/DESIGN.md`` lists what is read.
 
-The ``dome`` and ``telescope`` conditions compare the values of this
-snapshot and call no instrument. A value that is unknown makes the
+The ``dome``, ``telescope`` and weather conditions compare the values of
+this snapshot and call no instrument. A value that is unknown makes the
 condition unknown, with the reason of the failed read.
+
+Weather data
+------------
+
+The weather conditions use only fresh values:
+
+* A station is fresh when its time stamp is younger than the controller
+  key ``max_weather_age`` (minutes, default 10) and at most 2 minutes ahead
+  of the cycle time. A station with a time stamp further in the future is
+  not fresh.
+* A value counts only when it is inside its valid range: humidity and
+  transparency 0 to 100 %, temperature -60 to 60 °C, dew point -80 to
+  60 °C, wind speed 0 to 75 m/s. A value outside it, or NaN, is unknown.
+* The thresholds take the unsafe extreme of the fresh values of all the
+  stations: the highest humidity, wind speed and dew point, and the lowest
+  transparency and dew gap. ``rain`` is raining when any fresh station
+  reports rain. So a close fires on any station, and a release needs every
+  station.
+* With no fresh value, a weather condition is unknown, and a ``for:``
+  streak starts again. A ``safety: true`` item counts that as a pass, so a
+  safety close fires with no weather data. Any other item keeps its stored
+  status.
+* A station that is set aside (stale, a time stamp in the future, a value
+  out of range) is logged once when that starts or changes, and once when
+  it is used again.
+
+The controller key ``weather_quantities`` says which quantities the
+supervisor takes from each station. It maps a station, by its name or its
+location in ``weatherstations``, to a list of ``humidity``,
+``temperature``, ``dew_point``, ``wind_speed``, ``transparency`` and
+``rain``. A station that is not listed gives every quantity. A station's
+``dew_gap`` needs both its ``temperature`` and its ``dew_point``. The
+supervisor does not start with a station or a quantity that it does not
+know::
+
+    weatherstations: /Vaisala/ws,/AAGCloudWatcherSLD/aag
+    weather_quantities:
+      aag: [transparency, rain]
 
 Durations
 ---------
@@ -116,6 +154,8 @@ Conditions
       station: 2
       state: ok                # ok = fresh data; stale = no fresh data
 
+  Fresh is as in "Weather data" above.
+
 Weather thresholds — ``humidity`` (%), ``temperature`` (°C), ``wind_speed``
 (m/s), ``transparency`` (%), ``dew_point`` (°C), ``dew_gap`` (°C; ambient
 temperature minus dew point)::
@@ -125,11 +165,15 @@ temperature minus dew point)::
     - condition: wind_speed
       below: 10
       for: 30m                 # must hold continuously this long
+    - condition: temperature
+      station: 0               # required: one station, by its index
+      below: 2
 
-  The first weather station with fresh data (younger than the controller's
-  ``max_weather_age``) is used. Fail-safe on stale data: bare thresholds
-  pass (assume bad weather), ``for:`` thresholds fail (never reopen on
-  stale data). After a ``for:`` threshold passes, its timer restarts.
+  The thresholds compare the unsafe extreme of the fresh stations (see
+  "Weather data" above). After a ``for:`` threshold passes, its timer
+  restarts. Temperature has no unsafe direction, so ``temperature`` reads
+  only the station that ``station:`` names (0-based index into the
+  ``weatherstations`` list), and it does not load without it.
 
 ``rain`` — is it raining, from the station's rain sensor rather than from
 what rain later does to the humidity or the cloud cover::
@@ -140,10 +184,9 @@ what rain later does to the humidity or the cloud cover::
       state: dry
       for: 30m                 # "the last rain was over half an hour ago"
 
-  Stations are asked in order and the first one implementing
-  ``is_raining()`` with fresh data decides. When none answers — all stale,
-  or none has a rain sensor — the unsafe reading wins in both directions:
-  ``raining`` passes and ``dry`` fails.
+  It is raining when any fresh station that reads rain says so, and dry
+  when all of them say so. When none answers (all stale, or none has a
+  rain sensor) the condition is unknown.
 
 ``flag`` — instrument operation flags and lock keys::
 

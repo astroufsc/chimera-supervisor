@@ -89,6 +89,9 @@ class Context:
 
     #: measurements older than this are considered stale
     max_weather_age: datetime.timedelta = datetime.timedelta(minutes=10)
+    #: the quantities (core.weather.QUANTITIES) that the weather conditions
+    #: take from each station, by its index; a station not here gives all
+    weather_quantities: dict[int, frozenset[str]] = field(default_factory=dict)
 
     #: resolve an arbitrary chimera location ("/FanClass/name") to a proxy
     resolve: Callable[[str], Any] = lambda location: None
