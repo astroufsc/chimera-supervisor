@@ -1105,11 +1105,49 @@ class RobObsAction(Action):
                     raise ActionError(f"could not wake robobs: {e}") from e
 
 
+def _make_sure_stopped(ctx: Context) -> None:
+    """Abort the exposures and alert when the scheduler or a camera still runs.
+
+    The scheduler stops asynchronously, and a stop that does not take leaves
+    the camera taking frames.  STOP and STOPPING count as stopped, because
+    the scheduler is then on its way to OFF.  A state that cannot be read
+    counts as running.
+    """
+    from chimera.controllers.scheduler.states import State as SchedState
+
+    running = []
+    for sched in ctx.schedulers:
+        try:
+            state = sched.state()
+        except Exception as e:
+            running.append(f"scheduler state unknown ({e})")
+            continue
+        if state in (SchedState.START, SchedState.IDLE, SchedState.BUSY):
+            running.append(f"scheduler still {state}")
+    for number, camera in enumerate(ctx.cameras, start=1):
+        try:
+            if camera.is_exposing():
+                running.append(f"camera {number} still exposing")
+        except Exception as e:
+            running.append(f"camera {number} state unknown ({e})")
+    if not running:
+        return
+    _broadcast(
+        ctx, f"stop_all did not stop everything: {', '.join(running)}. Aborting."
+    )
+    for number, camera in enumerate(ctx.cameras, start=1):
+        try:
+            camera.abort_exposure()
+        except Exception as e:
+            _broadcast(ctx, f"Could not abort the exposure of camera {number}: {e}")
+
+
 @dataclass(frozen=True)
 class StopAllAction(Action):
     """Emergency stop: close the scheduler flag, stop robobs, stop the
-    scheduler, stop telescope tracking.  Never raises: it always tries every
-    step (legacy StopAll semantics)."""
+    scheduler, stop telescope tracking, then make sure that the scheduler
+    and the cameras stopped.  Never raises: it always tries every step
+    (legacy StopAll semantics)."""
 
     kind: ClassVar[str] = "stop_all"
 
@@ -1169,6 +1207,8 @@ class StopAllAction(Action):
                 pass
             except Exception as e:
                 _broadcast(ctx, str(e))
+
+        _make_sure_stopped(ctx)
 
 
 @dataclass(frozen=True)

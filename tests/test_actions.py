@@ -7,7 +7,7 @@ from chimera_supervisor.core.actions import parse_action
 from chimera_supervisor.core.exceptions import ActionError, ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 
-from .fakes import make_context
+from .fakes import FakeCamera, make_context
 
 
 def run(cfg, ctx):
@@ -348,6 +348,61 @@ def test_stop_all_marks_robobs_ready():
     run({"action": "stop_all"}, ctx)
     assert ctx.robobs[0].calls == ["stop"]
     assert ctx.flags.get_flag("robobs") == Flag.READY
+
+
+def _stop_all_alerts(ctx):
+    return [m for m in ctx.notifier.messages if "did not stop everything" in m]
+
+
+def test_stop_all_is_quiet_when_the_scheduler_and_the_camera_stopped():
+    ctx = make_context()
+    ctx.schedulers[0].machine_state = "BUSY"
+    run({"action": "stop_all"}, ctx)
+    assert ctx.schedulers[0].state() == "STOPPING"
+    assert ctx.cameras[0].calls == []
+    assert _stop_all_alerts(ctx) == []
+
+
+def test_stop_all_aborts_an_exposure_that_outlives_the_stop():
+    ctx = make_context()
+    ctx.cameras[0].exposing = True
+    run({"action": "stop_all"}, ctx)
+    assert ctx.cameras[0].calls == ["abort_exposure"]
+    assert not ctx.cameras[0].exposing
+    assert _stop_all_alerts(ctx) == [
+        "stop_all did not stop everything: camera 1 still exposing. Aborting."
+    ]
+
+
+def test_stop_all_aborts_and_alerts_when_the_scheduler_still_runs():
+    ctx = make_context()
+    ctx.schedulers[0].machine_state = "BUSY"
+    ctx.schedulers[0].stuck = True
+    run({"action": "stop_all"}, ctx)
+    assert ctx.cameras[0].calls == ["abort_exposure"]
+    assert _stop_all_alerts(ctx) == [
+        "stop_all did not stop everything: scheduler still BUSY. Aborting."
+    ]
+
+
+def test_stop_all_counts_a_state_it_cannot_read_as_running():
+    class DeadCamera(FakeCamera):
+        def is_exposing(self):
+            raise RuntimeError("timed out")
+
+        def abort_exposure(self, readout=True):
+            raise RuntimeError("timed out")
+
+    ctx = make_context()
+    ctx.cameras = [DeadCamera()]
+    run({"action": "stop_all"}, ctx)  # never raises
+    assert _stop_all_alerts(ctx) == [
+        "stop_all did not stop everything: camera 1 state unknown (timed out). "
+        "Aborting."
+    ]
+    assert ctx.notifier.messages[-1] == (
+        "Could not abort the exposure of camera 1: timed out"
+    )
 
 
 def test_ask_operator_action_broadcasts_answer():

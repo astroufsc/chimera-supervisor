@@ -222,6 +222,44 @@ class FakeStartStop:
         self.calls.append("wake")
 
 
+class FakeScheduler(FakeStartStop):
+    """Scheduler stand-in with the core's ``state()``.
+
+    ``stop()`` moves it to STOPPING, as the core does, unless ``stuck``.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.machine_state = "OFF"
+        self.stuck = False
+
+    def start(self):
+        super().start()
+        self.machine_state = "BUSY"
+
+    def stop(self):
+        super().stop()
+        if not self.stuck:
+            self.machine_state = "STOPPING"
+
+    def state(self):
+        return self.machine_state
+
+
+class FakeCamera:
+    def __init__(self):
+        self.exposing = False
+        self.calls: list[str] = []
+
+    def is_exposing(self):
+        return self.exposing
+
+    def abort_exposure(self, readout=True):
+        self.calls.append("abort_exposure")
+        was_exposing, self.exposing = self.exposing, False
+        return was_exposing
+
+
 def make_context(**overrides) -> Context:
     """A fully-populated context over fakes and an in-memory state store."""
     store = overrides.pop("flags", StateStore(":memory:"))
@@ -237,8 +275,9 @@ def make_context(**overrides) -> Context:
         site=site,
         telescopes=[FakeTelescope()],
         domes=[FakeDome()],
+        cameras=[FakeCamera()],
         weather_stations=[FakeWeatherStation()],
-        schedulers=[FakeStartStop()],
+        schedulers=[FakeScheduler()],
         robobs=[FakeStartStop()],
         flags=store,
         notifier=RecordingNotifier(),

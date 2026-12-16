@@ -221,6 +221,12 @@ about it when it actually fails::
     - action: configure_scheduler
       file: /path/to/queue.yaml  # chimera-sched YAML; replaces the queue
 
+After its stops, ``stop_all`` reads the scheduler state and asks each camera
+whether it exposes. If a scheduler is still ``START``, ``IDLE`` or ``BUSY``,
+or a camera still exposes, or either cannot be read, it broadcasts what still
+runs and calls ``abort_exposure()`` on every camera. ``STOP`` and
+``STOPPING`` count as stopped.
+
 Event hooks
 -----------
 
