@@ -634,14 +634,20 @@ class UnlockAction(Action):
 
     def execute(self, ctx: Context) -> None:
         try:
-            if ctx.flags.unlock(self.instrument, self.key):
-                _broadcast(ctx, f"{self.instrument} unlocked with key {self.key!r}.")
-        except StatusUpdateError as e:
-            # releasing a key while other keys remain active is not an error
-            _broadcast(ctx, str(e))
+            remaining = ctx.flags.unlock(self.instrument, self.key)
         except Exception as e:
             _broadcast(ctx, str(e))
             raise ActionError(f"could not unlock {self.instrument}: {e}") from e
+        if remaining is None:
+            return
+        if remaining:
+            _broadcast(
+                ctx,
+                f"{self.instrument}: released key {self.key!r}, "
+                f"still locked with key(s) {remaining}",
+            )
+        else:
+            _broadcast(ctx, f"{self.instrument} unlocked with key {self.key!r}.")
 
 
 # --------------------------------------------------------------------------

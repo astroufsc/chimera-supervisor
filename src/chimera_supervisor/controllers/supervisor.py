@@ -475,7 +475,8 @@ class Supervisor(ChimeraObject):
     def lock_instrument(self, instrument: str, key: str) -> None:
         self.store.lock(instrument, key)
 
-    def unlock_instrument(self, instrument: str, key: str) -> bool:
+    def unlock_instrument(self, instrument: str, key: str) -> list[str] | None:
+        """None when the key was not held, else the keys that still lock."""
         return self.store.unlock(instrument, key)
 
     def status_summary(self) -> str:

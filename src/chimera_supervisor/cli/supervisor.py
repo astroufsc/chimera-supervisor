@@ -255,8 +255,13 @@ def cmd_lock(args) -> int:
 
 def cmd_unlock(args) -> int:
     def call(proxy):
-        released = proxy.unlock_instrument(args.instrument, args.key)
-        print("unlocked" if released else "was not locked with that key")
+        remaining = proxy.unlock_instrument(args.instrument, args.key)
+        if remaining is None:
+            print("was not locked with that key")
+        elif remaining:
+            print(f"key released; still locked with key(s) {', '.join(remaining)}")
+        else:
+            print("unlocked")
 
     return _online(args, call)
 

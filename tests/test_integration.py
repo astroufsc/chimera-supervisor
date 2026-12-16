@@ -92,7 +92,7 @@ def test_supervisor_over_the_bus(observatory):
     # named locks over RPC
     proxy.lock_instrument("dome", "testkey")
     assert proxy.get_flag("dome") == "lock"
-    assert proxy.unlock_instrument("dome", "testkey") is True
+    assert proxy.unlock_instrument("dome", "testkey") == []
     assert proxy.get_flag("dome") == "close"
 
     # live reload
