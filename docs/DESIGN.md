@@ -262,6 +262,18 @@ supervisor logic:
   transport delegating to `OperatorCommands`) and plugs into the controller's
   `_setup_notifier()` unchanged.
 
+Switching automation off is never silent. `stop_checklist` (CLI
+`chimera-supervisor stop`) stops every automatic item, the safety items
+included, and `deactivate` switches off one item. Each is broadcast with who
+did it when known (the CLI sends the user name), and so is its end:
+`start_checklist`, `activate`, or a reload for a deactivated item. `/info`
+(`status_summary`) starts with the checklist state and lists the deactivated
+items, each with the time it began and how long ago that was. Neither ends
+by itself after a time: an automatic end could reopen the dome without the
+person who stopped it knowing, so `/info` shows how long it has lasted
+instead. A chimera restart starts the checklist again with every item as in
+its file.
+
 Commands are only accepted from the configured chat ids (the legacy bot
 accepted `/run` from anyone). No telegram import happens unless a token is
 configured.
