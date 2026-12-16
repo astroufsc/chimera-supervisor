@@ -23,7 +23,9 @@ A checklist file is a mapping of item names to definitions::
             instrument: dome
             key: dew
 
-(The ``checklist:`` wrapper is optional.)  Items with no ``conditions:`` are
+(The ``checklist:`` wrapper is optional.)  A top-level ``safety:`` key is
+not an item: it is the section of the safety rules (see core.rules), and
+only one file of a directory may have it.  Items with no ``conditions:`` are
 manual actions: they never run automatically and can be triggered by name
 (CLI ``run-action`` or Telegram ``/run``) — except the event hooks below,
 which the supervisor fires by itself.  ``menu: false`` keeps a manual item
@@ -35,10 +37,12 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from chimera_supervisor.core import rules
 from chimera_supervisor.core.actions import Action, parse_action
 from chimera_supervisor.core.conditions import Condition, parse_condition
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.parsing import as_bool, as_choice, check_keys
+from chimera_supervisor.core.rules import Rules
 
 _ITEM_KEYS = {
     "description",
@@ -190,21 +194,36 @@ def parse_document(doc: object, source: str) -> list[ChecklistItem]:
 
     items = []
     for name, cfg in body.items():
+        if body is doc and name == rules.SECTION:
+            continue
         items.append(parse_item(str(name), cfg, source))
     return items
 
 
-def load_file(path: str | pathlib.Path) -> list[ChecklistItem]:
-    path = pathlib.Path(path)
+@dataclass
+class Checklist:
+    """The items of a checklist directory, and its ``safety:`` section."""
+
+    items: list[ChecklistItem]
+    #: None when no file has the section
+    rules: Rules | None = None
+
+
+def _read(path: pathlib.Path) -> object:
     try:
-        doc = yaml.safe_load(path.read_text())
+        return yaml.safe_load(path.read_text())
     except yaml.YAMLError as e:
         raise ConfigError(f"invalid YAML: {e}", source=str(path)) from e
-    return parse_document(doc, str(path))
 
 
-def load_directory(directory: str | pathlib.Path) -> list[ChecklistItem]:
-    """Load every ``*.yaml`` / ``*.yml`` in a directory; names must be unique.
+def load_file(path: str | pathlib.Path) -> list[ChecklistItem]:
+    path = pathlib.Path(path)
+    return parse_document(_read(path), str(path))
+
+
+def load_directory(directory: str | pathlib.Path) -> Checklist:
+    """Load every ``*.yaml`` / ``*.yml`` in a directory; names must be unique,
+    and at most one file may have a ``safety:`` section.
 
     A missing directory is a configuration error, not an empty checklist: it
     used to glob to nothing and report the cheerful "checklist loaded: 0
@@ -217,12 +236,14 @@ def load_directory(directory: str | pathlib.Path) -> list[ChecklistItem]:
             "(nothing would be supervised)"
         )
     items: list[ChecklistItem] = []
+    section: Rules | None = None
     seen: dict[str, str] = {}
     paths = sorted(set(directory.glob("*.yaml")) | set(directory.glob("*.yml")))
     for path in paths:
         if path.name.startswith("."):
             continue
-        for item in load_file(path):
+        doc = _read(path)
+        for item in parse_document(doc, str(path)):
             if item.name in seen:
                 raise ConfigError(
                     f"duplicate item {item.name!r} (already defined in {seen[item.name]})",
@@ -230,7 +251,16 @@ def load_directory(directory: str | pathlib.Path) -> list[ChecklistItem]:
                 )
             seen[item.name] = str(path)
             items.append(item)
-    return items
+        found = rules.read_section(doc, str(path))
+        if found is not None:
+            if section is not None:
+                raise ConfigError(
+                    f"a second {rules.SECTION!r} section (the first is in "
+                    f"{section.source}); only one file may have it",
+                    source=str(path),
+                )
+            section = found
+    return Checklist(items, section)
 
 
 def dump_items(items: list[ChecklistItem]) -> str:

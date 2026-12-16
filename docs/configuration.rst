@@ -99,6 +99,44 @@ main loop, which runs them in their order before its next cycle. With
 ``on_error: abort``, a failed response stops the list, and the other
 responses do not run.
 
+Safety rules
+------------
+
+A checklist file may also have a ``safety:`` section at its top level, next
+to ``checklist:``. It is not an item, and not the ``safety: true`` key of an
+item. It gives one rule for each reason to keep the dome closed::
+
+    safety:
+      humidity: {close_above: 98, reopen_below: 97, reopen_after: 15m}
+      wind:     {close_above: 16, reopen_below: 13, reopen_after: 1h}
+      rain:     {close_when: raining, reopen_after: 30m}
+      sun:      {close_above: 0}
+      transparency: {close_below: 30, reopen_above: 40, reopen_after: 15m, action: stop}
+
+* The reasons are ``humidity`` (%), ``wind`` (the wind speed, m/s),
+  ``dew_point`` (°C), ``dew_gap`` (°C), ``transparency`` (%), ``rain`` and
+  ``sun`` (the altitude of the sun, degrees). Each one may appear once.
+* A reason starts when its value goes past the ``close_`` limit:
+  ``close_above`` for ``humidity``, ``wind``, ``dew_point`` and ``sun``, and
+  ``close_below`` for ``transparency`` and ``dew_gap``. ``rain`` starts with
+  ``close_when: raining``.
+* It ends when the value has stayed past the ``reopen_`` limit
+  (``reopen_below`` or ``reopen_above``) for ``reopen_after``. The
+  ``reopen_`` limit must be on the safe side of the ``close_`` limit. When
+  it is not given, the ``close_`` limit is used. ``rain`` ends after it has
+  been dry for ``reopen_after``.
+* ``reopen_after`` is a duration with its unit (``15m``, ``1h``, ``1h30m``),
+  never a bare number. Without it the reason ends at once.
+* A limit must be inside the valid range of its value (see "Weather data"
+  below; -90 to 90 for ``sun``).
+* ``action: close`` (the default) closes the dome while the reason holds.
+  ``action: stop`` only stops the observing, and the dome stays open.
+* Only one file in ``checklist_dir`` may have the section.
+  ``chimera-supervisor validate`` checks the section and gives its number of
+  reasons.
+
+The supervisor loads and checks the section, but does not use it yet.
+
 Weather data
 ------------
 

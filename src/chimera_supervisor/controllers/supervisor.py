@@ -582,7 +582,7 @@ class Supervisor(ChimeraObject):
         """(Re)load every checklist YAML from checklist_dir."""
         directory = os.path.expanduser(str(self["checklist_dir"]))
         try:
-            items = checklist.load_directory(directory)
+            items = checklist.load_directory(directory).items
         except ConfigError as e:
             message = f"checklist reload FAILED, keeping previous configuration: {e}"
             self.log.error(message)

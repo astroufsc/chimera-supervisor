@@ -240,7 +240,7 @@ def test_a_cycle_runs_the_safety_items_first_whatever_their_file(tmp_path):
     (tmp_path / "c_dawn.yaml").write_text(notify_item("close_at_dawn", safety=True))
     ctx = make_context()
     engine = Engine(ctx=ctx, store=ctx.flags)
-    engine.load(checklist.load_directory(tmp_path))
+    engine.load(checklist.load_directory(tmp_path).items)
 
     engine.run_cycle()
 
