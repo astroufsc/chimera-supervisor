@@ -21,6 +21,7 @@ import sqlite3
 import threading
 
 from chimera_supervisor.core.exceptions import StatusUpdateError
+from chimera_supervisor.core.flags import ROLE_FLAGS
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 
 _SCHEMA = """
@@ -121,7 +122,12 @@ class StateStore:
         requires every registered instrument to be READY/OPERATING —
         disabled every open with nothing pointing at the cause.
         ``register_instrument`` is the only writer.
+
+        A role flag (``ROLE_FLAGS``) holds only lock keys: it is LOCK while
+        a key is held and READY otherwise, whatever value is stored.
         """
+        if instrument in ROLE_FLAGS:
+            return Flag.LOCK if self.active_keys(instrument) else Flag.READY
         with self._lock:
             row = self._conn.execute(
                 "SELECT flag FROM instrument_flags WHERE instrument = ?", (instrument,)
@@ -146,7 +152,12 @@ class StateStore:
 
     def set_flag(self, instrument: str, flag: Flag) -> None:
         """Change a flag.  Locked instruments refuse plain flag changes —
-        use unlock() with the right key."""
+        use unlock() with the right key.  A role flag cannot be set: it
+        holds only lock keys."""
+        if instrument in ROLE_FLAGS:
+            raise StatusUpdateError(
+                f"the {instrument} flag holds only lock keys; lock or unlock it"
+            )
         current = self.get_flag(instrument)
         if current == Flag.LOCK and flag != Flag.LOCK:
             raise StatusUpdateError(
@@ -208,7 +219,8 @@ class StateStore:
 
     def can_open(self, instrument: str | None = None) -> bool:
         """No instrument given: every registered instrument must be READY or
-        OPERATING.  Instrument given: it and the site must be."""
+        OPERATING.  Instrument given: it and the site must be, so a role
+        flag and the site must hold no lock key."""
         operational = (Flag.READY, Flag.OPERATING)
         if instrument is None:
             return all(

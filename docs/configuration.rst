@@ -167,14 +167,27 @@ snapshot of the cycle::
   ``scheduler`` or ``robobs`` role that is not configured gives the same
   error as a missing dome or telescope.
 
-``flag`` — instrument operation flags and lock keys::
+``flag`` — lock keys and flags::
 
     - condition: flag
       instrument: dome
-      is: ready                # is: / is_not: unset|ready|operating|close|lock|error
-    - condition: flag
-      instrument: dome
       locked_with_key: dew     # or not_locked_with_key:
+    - condition: flag
+      instrument: site
+      is: ready                # is: / is_not: ready|lock on a role flag
+    - condition: flag
+      instrument: SkyFlat
+      is: ready                # is: / is_not: unset|ready|operating|close|lock|error
+
+  The role flags ``site``, ``telescope``, ``camera``, ``dome``,
+  ``scheduler`` and ``robobs`` hold only lock keys. Nothing copies the
+  state of an instrument into them: the ``dome``, ``telescope``,
+  ``scheduler`` and ``robobs`` conditions read that state each cycle. On
+  ``site``, ``dome`` and ``camera``, ``is:`` and ``is_not:`` take only
+  ``ready`` (no key held) and ``lock`` (a key held); on ``telescope``,
+  ``scheduler`` and ``robobs`` they are refused. Any other name, such as
+  ``SkyFlat`` or ``weatherstations_01``, is a free-form flag that items set
+  with ``set_flag``. The load error names the condition to use instead.
 
 ``ask_operator`` — ask via the notifier (Telegram); passes on "yes"::
 
@@ -193,9 +206,8 @@ Actions
       do: slew
       azimuth: 90              # degrees, or oppose_sun
 
-  ``open_slit``/``open_flap`` are refused unless the flag board allows
-  opening (dome and site flags ``ready``/``operating``); closing is always
-  attempted, whatever the flags say.
+  ``open_slit``/``open_flap`` are refused while the dome or the site holds
+  a lock key; closing is always attempted, whatever the keys say.
 
 ``telescope``::
 
@@ -206,8 +218,8 @@ Actions
       alt: 80                  # alt:/az: or ra:/dec:
       az: 89
 
-  ``unpark`` refuses when the telescope flag is ``error``; ``park`` sets it
-  to ``close``; ``open_cover`` requires opening permission.
+  ``open_cover`` is refused while the telescope or the site holds a lock
+  key.
 
 ``fan`` / ``lamp`` — any chimera switch by location::
 
@@ -222,15 +234,15 @@ Actions
 ``set_flag`` / ``lock`` / ``unlock``::
 
     - action: set_flag
-      instrument: site
-      flag: ready              # names, not numbers
+      instrument: SkyFlat
+      flag: ready              # names, not numbers; never a role flag
     - action: lock
       instrument: dome
       key: dew
     - action: unlock
       instrument: dome
-      key: dew                 # instrument reopens (flag close) only when
-                               # the last key is released
+      key: dew                 # a role is ready again only when the
+                               # last key is released
 
 ``notify`` / ``send_photo`` / ``ask_operator``::
 
@@ -268,8 +280,8 @@ about it when it actually fails::
       do: start                # start|stop
     - action: robobs
       do: start                # start|stop|wake (start also wakes)
-    - action: stop_all         # close scheduler flag, stop robobs,
-                               # stop scheduler, stop telescope tracking
+    - action: stop_all         # stop robobs, stop scheduler,
+                               # stop telescope tracking
     - action: configure_scheduler
       file: /path/to/queue.yaml  # chimera-sched YAML; replaces the queue
 
@@ -284,3 +296,6 @@ matching chimera event arrives:
 * ``on_object_too_low`` — telescope tracking stopped with
   ``OBJECT_TOO_LOW`` (the 1.x behavior of force-restarting robobs is gone;
   define this item to choose the reaction).
+
+The chimera events also feed broadcasts (a park, an unpark, an abnormal
+tracking stop, a program in error). They change no flag.

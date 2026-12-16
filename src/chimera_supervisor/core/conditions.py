@@ -26,7 +26,11 @@ from typing import Any, ClassVar, NamedTuple, Protocol
 from chimera_supervisor.core.context import Context, naive_utc
 from chimera_supervisor.core.durations import format_duration, parse_duration
 from chimera_supervisor.core.exceptions import ConfigError
-from chimera_supervisor.core.flags import InstrumentOperationFlag
+from chimera_supervisor.core.flags import (
+    ROLE_FLAGS,
+    STATE_CONDITIONS,
+    InstrumentOperationFlag,
+)
 from chimera_supervisor.core.parsing import (
     as_bool,
     as_choice,
@@ -834,10 +838,41 @@ class RobObsCondition(Condition):
 # --------------------------------------------------------------------------
 
 
+#: role flags that ``is:``/``is_not:`` may test for a lock key
+_KEY_TEST_FLAGS = ("site", "dome", "camera")
+
+
+def _check_role_flag_test(instrument: str, test: str, value: str, source: str) -> None:
+    """Refuse an ``is:``/``is_not:`` test of a role flag that would test a
+    state, and name the condition to use instead."""
+    use = STATE_CONDITIONS.get(instrument)
+    if instrument not in _KEY_TEST_FLAGS:
+        raise ConfigError(
+            f"condition: flag: the {instrument} flag holds no state, so it "
+            f"has no {test}: test; use {use} for its state, or "
+            "locked_with_key: for a lock key",
+            source=source,
+        )
+    if value not in ("ready", "lock"):
+        hint = f"; use {use} for its state" if use else ""
+        raise ConfigError(
+            f"condition: flag: the {instrument} flag holds only lock keys, so "
+            f"{test}: takes only ready (no key held) or lock (a key held), "
+            f"got {value!r}{hint}",
+            source=source,
+        )
+
+
 @dataclass(frozen=True)
 class FlagCondition(Condition):
     """Instrument operation flag test: ``is:``/``is_not:`` a flag name, or
-    ``locked_with_key:``/``not_locked_with_key:`` a lock key."""
+    ``locked_with_key:``/``not_locked_with_key:`` a lock key.
+
+    A role flag holds only lock keys.  On ``site``, ``dome`` and ``camera``,
+    ``is:``/``is_not:`` take only ``ready`` (no key held) and ``lock`` (a
+    key held).  On the other role flags they are refused: the condition on
+    the live state of the instrument replaces them.
+    """
 
     kind: ClassVar[str] = "flag"
 
@@ -875,6 +910,8 @@ class FlagCondition(Condition):
         instrument = as_str(
             cfg["instrument"], kind="condition: flag", key="instrument", source=source
         )
+        if test in ("is", "is_not") and instrument in ROLE_FLAGS:
+            _check_role_flag_test(instrument, test, value, source)
         return cls(instrument=instrument, test=test, value=value)
 
     def to_config(self) -> dict:

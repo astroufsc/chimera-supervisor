@@ -4,8 +4,8 @@
 """The Supervisor chimera controller.
 
 Thin integration layer: owns the checklist engine, the state store and the
-notifier, translates chimera events into flag changes, and exposes the
-operator API (used by the CLI and the Telegram bot).  All checklist logic
+notifier, turns chimera events into broadcasts and event hooks, and exposes
+the operator API (used by the CLI and the Telegram bot).  All checklist logic
 lives in :mod:`chimera_supervisor.core`.
 """
 
@@ -15,7 +15,6 @@ import logging.handlers
 import os
 import threading
 
-from chimera.controllers.scheduler.states import State as SchedState
 from chimera.controllers.scheduler.status import SchedulerStatus
 from chimera.core.chimeraobject import ChimeraObject
 from chimera.core.constants import SYSTEM_CONFIG_DIRECTORY
@@ -61,14 +60,6 @@ _ROLE_CONTEXT_ATTR = {
 #: roles that get one flag PER instance (``weatherstations_01``, …). Every
 #: other role is addressed by its bare name from actions and conditions.
 _PLURAL_FLAG_ROLES = ("weatherstations",)
-
-#: roles whose flag is VOLATILE: their controllers (the chimera Scheduler,
-#: RobObs) come back OFF after a chimera restart - they never auto-resume -
-#: so any value persisted in state.db is stale. Left at "operating"/"error"
-#: they deadlock the night: open_dome_at_sunset holds while the scheduler is
-#: operating and start_robobs holds while robobs is operating (2026-07-26,
-#: and hand-cleared ~10 times over earlier nights). Reset to READY at boot.
-_VOLATILE_ROLES = ("scheduler", "robobs")
 
 
 class Supervisor(ChimeraObject):
@@ -142,11 +133,6 @@ class Supervisor(ChimeraObject):
             self._locations[role] = locations
             for name in self._flag_names(role):
                 self.store.register_instrument(name)
-
-        # reconcile the volatile flags with reality: a restarted scheduler /
-        # robobs is always OFF, so clear any stale operating/error persisted
-        # across the restart (issue #15)
-        self._reset_volatile_flags()
 
         self._setup_notifier()
 
@@ -288,12 +274,10 @@ class Supervisor(ChimeraObject):
         """Flag-board names for a role: bare name for a single instance,
         ``role_01``… for several (the naming the configs rely on).
 
-        Only ``weatherstations`` pluralises.  Every flag-aware action and
-        condition addresses the other roles by their bare name
-        (``DomeAction`` writes ``"dome"``, ``TelescopeAction`` writes
-        ``"telescope"``), so pluralising them registered ``dome_01``/
-        ``dome_02`` flags that nothing ever read or wrote while the actions
-        auto-created an unregistered ``"dome"`` entry behind their backs.
+        Only ``weatherstations`` pluralises.  The other roles are the role
+        flags (``core.flags.ROLE_FLAGS``), which the actions and conditions
+        address by their bare name, so ``dome_01``/``dome_02`` flags would
+        be read and written by nothing.
         """
         locations = self._locations.get(role, [])
         if role not in _PLURAL_FLAG_ROLES:
@@ -309,22 +293,6 @@ class Supervisor(ChimeraObject):
         if len(locations) <= 1:
             return [role]
         return [f"{role}_{i + 1:02d}" for i in range(len(locations))]
-
-    def _reset_volatile_flags(self) -> None:
-        """Clear stale scheduler/robobs flags a restart persisted (issue #15).
-
-        Only touches CONFIGURED roles (a registered flag) and only the
-        volatile ones, so weather/dome/site persistence is untouched; a
-        LOCK is an operator decision and is never overridden.
-        """
-        registered = set(self.store.instruments())
-        for role in _VOLATILE_ROLES:
-            for name in self._flag_names(role):
-                if name not in registered:
-                    continue
-                if self.store.get_flag(name) == Flag.LOCK:
-                    continue
-                self.store.set_flag(name, Flag.READY)
 
     def _proxies(self, role: str, timeout: float | None = None) -> list:
         """New proxies for the locations of ``role``, each with ``timeout``
@@ -519,7 +487,6 @@ class Supervisor(ChimeraObject):
         tel = telescopes[0]
         me = self.get_proxy()
         try:
-            tel.slew_begin += me._watch_slew_begin
             tel.tracking_stopped += me._watch_tracking_stopped
             tel.park_complete += me._watch_park_complete
             tel.unpark_complete += me._watch_unpark_complete
@@ -533,20 +500,9 @@ class Supervisor(ChimeraObject):
         sched = schedulers[0]
         me = self.get_proxy()
         try:
-            sched.program_begin += me._watch_program_begin
             sched.program_complete += me._watch_program_complete
-            sched.state_changed += me._watch_state_changed
         except Exception as e:
             self.log.warning("could not subscribe to scheduler events: %s", e)
-
-    def _set_flag_safe(self, instrument: str, flag: Flag):
-        try:
-            self.store.set_flag(instrument, flag)
-        except Exception as e:
-            self.log.warning("could not set %s flag to %s: %s", instrument, flag, e)
-
-    def _watch_slew_begin(self, ra, dec, epoch):
-        self._set_flag_safe("telescope", Flag.OPERATING)
 
     def _run_hook(self, name: str):
         """Run an event-hook item on its own thread.  Event watchers execute
@@ -560,7 +516,6 @@ class Supervisor(ChimeraObject):
         # status OK is deliberately NOT broadcast: the scheduler stops
         # tracking at the end of every program, so it fires many times a
         # night and was pure noise on telegram.
-        self._set_flag_safe("telescope", Flag.READY)
         if status == TelescopeStatus.OK:
             return
 
@@ -582,35 +537,18 @@ class Supervisor(ChimeraObject):
 
     def _watch_park_complete(self):
         self.notifier.broadcast("Telescope parked.")
-        self._set_flag_safe("telescope", Flag.CLOSE)
-        self._set_flag_safe("dome", Flag.CLOSE)
 
     def _watch_unpark_complete(self):
         self.notifier.broadcast("Telescope unparked.")
-        self._set_flag_safe("telescope", Flag.READY)
-        self._set_flag_safe("dome", Flag.READY)
-
-    def _watch_program_begin(self, program):
-        if self.store.get_flag("scheduler") != Flag.OPERATING:
-            self._set_flag_safe("scheduler", Flag.OPERATING)
 
     def _watch_program_complete(self, program, status, message=None):
         if status == SchedulerStatus.ERROR:
             text = "Scheduler in ERROR" + (f": {message}" if message else "")
             self.notifier.broadcast(text)
-            self._set_flag_safe("scheduler", Flag.ERROR)
             if self.engine.item(ON_SCHEDULER_ERROR):
                 self._run_hook(ON_SCHEDULER_ERROR)
-        elif status == SchedulerStatus.ABORTED:
-            self._set_flag_safe("scheduler", Flag.READY)
-            if message:
-                self.notifier.broadcast(str(message))
-
-    def _watch_state_changed(self, new_state, old_state):
-        if new_state == SchedState.BUSY:
-            self._set_flag_safe("scheduler", Flag.OPERATING)
-        else:
-            self._set_flag_safe("scheduler", Flag.READY)
+        elif status == SchedulerStatus.ABORTED and message:
+            self.notifier.broadcast(str(message))
 
     # ------------------------------------------------------------------
     # chimera events out

@@ -109,7 +109,8 @@ open_up:
 """
     engine, ctx = make_engine(document)
     store_status(ctx, "open_up", False)
-    # site flag UNSET -> open_slit raises ActionError -> abort
+    # a key on the site -> open_slit raises ActionError -> abort
+    ctx.flags.lock("site", "operator")
     engine.run_cycle()
     assert ctx.domes[0].calls == []
     assert "should not happen" not in ctx.notifier.messages
