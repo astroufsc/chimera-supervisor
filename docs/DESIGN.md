@@ -232,6 +232,12 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 
 ## Engine semantics
 
+- Each cycle evaluates the safety items (`safety: true`) first, and then
+  the other items, whatever file they are in. Each group keeps the order
+  of the files: the files sorted by name, and the items in file order. So
+  a procedure that takes long never delays a safety item of the same
+  cycle. The commands (`/list`, `chimera-supervisor items`) still list the
+  items in file order.
 - A condition gives pass, fail or unknown. A condition that raises gives
   unknown, with the exception in its message. Missing weather data makes a
   weather condition unknown (see `docs/configuration.rst`).

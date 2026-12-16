@@ -132,14 +132,21 @@ class Engine:
 
     # ------------------------------------------------------------------
 
+    def cycle_order(self) -> list[ChecklistItem]:
+        """The items in the order that a cycle evaluates them: the safety
+        items first, then the others, each group in the order of the files,
+        so that no procedure runs before a safety item."""
+        return sorted(self.items, key=lambda item: not item.safety)
+
     def run_cycle(self) -> None:
-        """Take the snapshot, then evaluate every active automatic item once."""
+        """Take the snapshot, then evaluate every active automatic item once,
+        in :meth:`cycle_order`."""
         self.must_stop.clear()
         try:
             self.take_snapshot()
         except Exception as e:
             self.log.warning("could not take the snapshot: %r", e)
-        for item in self.items:
+        for item in self.cycle_order():
             if self.must_stop.is_set():
                 raise CheckAbortedError("checklist cycle aborted")
             if not item.active or not item.automatic:

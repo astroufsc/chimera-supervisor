@@ -50,9 +50,11 @@ Semantics
 * ``safety`` must be ``true`` or ``false``; any other value is a load
   error. An item with ``safety: true`` counts an unknown result as a pass,
   and it fires the first time that its conditions hold, also with no stored
-  status. ``chimera-supervisor validate`` gives the number of these items
-  in each file, ``chimera-supervisor items`` marks them ``[safety]``, and
-  the reload message counts them. ``docs/DESIGN.md`` has the details.
+  status. Each cycle runs the safety items before the other items, whatever
+  file they are in, and keeps the file order within each group.
+  ``chimera-supervisor validate`` gives the number of these items in each
+  file, ``chimera-supervisor items`` marks them ``[safety]``, and the
+  reload message counts them. ``docs/DESIGN.md`` has the details.
 * Items without ``conditions`` never run automatically; trigger them with
   ``chimera-supervisor run <item>`` or Telegram ``/run <item>`` / ``/list``.
 * ``menu: false`` keeps such an item runnable by name but off the ``/list``
