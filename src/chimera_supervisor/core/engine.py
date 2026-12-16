@@ -25,6 +25,11 @@ from chimera_supervisor.core.exceptions import (
 )
 from chimera_supervisor.persistence.state import StateStore
 
+#: cycles to wait after the first, second, third and every later failed try
+RETRY_CYCLES = (1, 2, 4, 8)
+#: the longest wait between two tries, whatever the cycle period
+RETRY_MAX_WAIT = datetime.timedelta(minutes=10)
+
 
 @dataclass
 class Observer:
@@ -53,6 +58,24 @@ class _StoreMemory:
 
 
 @dataclass
+class _Retry:
+    """The failure streak of an item whose responses failed."""
+
+    last_try: datetime.datetime
+    failures: int = 1
+    #: cycles since the last try in which the item would have fired
+    waited: int = 0
+
+    def wait_cycles(self) -> int:
+        return RETRY_CYCLES[min(self.failures, len(RETRY_CYCLES)) - 1]
+
+    def due(self, now: datetime.datetime) -> bool:
+        return (
+            self.waited >= self.wait_cycles() or now - self.last_try >= RETRY_MAX_WAIT
+        )
+
+
+@dataclass
 class Engine:
     ctx: Context
     store: StateStore
@@ -65,6 +88,8 @@ class Engine:
         self._alerted: set[str] = set()
         #: item name -> reason of its unknown result, as last logged
         self._unknown: dict[str, str] = {}
+        #: item name -> failure streak, for the items whose responses failed
+        self._retries: dict[str, _Retry] = {}
 
     # ------------------------------------------------------------------
 
@@ -192,7 +217,17 @@ class Engine:
         else:
             should_run = passed and not previous
 
-        if previous != passed:
+        retry = self._retries.get(item.name)
+        if not passed:
+            # the conditions stopped holding: the failure streak ends
+            self._retries.pop(item.name, None)
+            retry = None
+        elif should_run and retry is not None:
+            retry.waited += 1
+            if not retry.due(now):
+                return status
+
+        if previous != passed and retry is None:
             self._notify(self.observer.item_status_changed, item, passed)
         if should_run:
             self.log.info(
@@ -202,9 +237,44 @@ class Engine:
                 "; ".join(messages),
                 len(item.responses),
             )
-            self.run_responses(item)
+            if not self.run_responses(item):
+                # not done: the stored status stays, so the item fires again
+                # after its backoff while its conditions hold
+                self._responses_failed(item, retry, now)
+                return status
+            if retry is not None:
+                del self._retries[item.name]
+                message = (
+                    f"[{item.name}] responses succeeded again "
+                    f"(failed tries before: {retry.failures})"
+                )
+                self.log.info(message)
+                self._broadcast(message)
         self.store.update_item(item.name, passed, changed=should_run, now=now)
         return status
+
+    def _responses_failed(
+        self, item: ChecklistItem, retry: _Retry | None, now: datetime.datetime
+    ) -> None:
+        """Start or extend the failure streak of an item.  The first failure
+        of a streak is broadcast; the later ones are only logged."""
+        if retry is None:
+            retry = self._retries[item.name] = _Retry(last_try=now)
+            self._broadcast(
+                f"[{item.name}] a response failed; the item runs again "
+                "after a backoff while its conditions hold"
+            )
+        else:
+            retry.failures += 1
+            retry.waited = 0
+            retry.last_try = now
+        self.log.warning(
+            "[%s] responses failed (%d in a row); next try in %d cycle(s), at most %s",
+            item.name,
+            retry.failures,
+            retry.wait_cycles(),
+            RETRY_MAX_WAIT,
+        )
 
     def run_responses(self, item: ChecklistItem) -> bool:
         """Run an item's responses, honoring its ``on_error`` policy.
@@ -260,6 +330,10 @@ class Engine:
         if message in self._alerted:
             return
         self._alerted.add(message)
+        self._broadcast(message)
+
+    def _broadcast(self, message: str) -> None:
+        """Best-effort operator notification."""
         notifier = getattr(self.ctx, "notifier", None)
         if notifier is None:
             return

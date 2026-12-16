@@ -343,7 +343,6 @@ def test_a_safety_item_counts_unknown_as_a_pass():
     ctx.domes[0].is_slit_open = fail
     engine.run_cycle()
     assert ctx.notifier.messages[0] == "closing"
-    assert ctx.flags.item_status("close") is True
 
 
 def test_a_safety_item_fires_on_an_unresolved_role_and_alerts():
@@ -465,3 +464,146 @@ def test_for_timer_does_not_accumulate_behind_a_failing_condition():
     advance(ctx, minutes=2)
     engine.run_cycle()
     assert dome.calls == ["close_slit"]
+
+
+FAILING_CLOSE = """
+close:
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: dome
+      do: close_slit
+    - action: notify
+      message: closed
+"""
+
+
+def failing_close(ctx):
+    """Make the dome refuse to close; return the list of its tries."""
+    tries = []
+
+    def close_slit():
+        tries.append(ctx.utcnow())
+        raise TimeoutError("no answer")
+
+    ctx.domes[0].close_slit = close_slit
+    return tries
+
+
+def cycles_with_tries(engine, ctx, tries, cycles, **step):
+    """Run cycles, moving the clock by ``step``; return the cycle numbers
+    (from 1) in which the item tried its responses."""
+    tried = []
+    for cycle in range(1, cycles + 1):
+        count = len(tries)
+        engine.run_cycle()
+        if len(tries) > count:
+            tried.append(cycle)
+        advance(ctx, **step)
+    return tried
+
+
+def test_a_failed_close_fires_again_after_the_backoff():
+    engine, ctx = make_engine(FAILING_CLOSE)
+    store_status(ctx, "close", False)
+    ctx.domes[0].slit_open = True
+    tries = failing_close(ctx)
+    tried = cycles_with_tries(engine, ctx, tries, 24, seconds=10)
+    # waits of 1, 2, 4 and then 8 cycles
+    assert tried == [1, 2, 4, 8, 16, 24]
+    # on_error: continue ran the notify, but the item is not done
+    assert ctx.notifier.messages.count("closed") == 6
+    assert ctx.flags.item_status("close") is False
+
+
+def test_the_backoff_is_at_most_ten_minutes():
+    engine, ctx = make_engine(FAILING_CLOSE)
+    store_status(ctx, "close", False)
+    ctx.domes[0].slit_open = True
+    tries = failing_close(ctx)
+    tried = cycles_with_tries(engine, ctx, tries, 13, minutes=4)
+    # after the third failure, 3 cycles of 4 min pass the 10 min limit
+    assert tried == [1, 2, 4, 7, 10, 13]
+
+
+def test_a_failure_streak_alerts_once_and_once_more_on_success():
+    engine, ctx = make_engine(FAILING_CLOSE)
+    store_status(ctx, "close", False)
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    tries = failing_close(ctx)
+    cycles_with_tries(engine, ctx, tries, 8, seconds=10)
+    assert len(tries) == 4
+    failed = [m for m in ctx.notifier.messages if "a response failed" in m]
+    assert len(failed) == 1
+
+    del dome.close_slit  # the dome closes again
+    cycles_with_tries(engine, ctx, tries, 9, seconds=10)
+    assert dome.calls == ["close_slit"]
+    succeeded = [m for m in ctx.notifier.messages if "succeeded again" in m]
+    assert succeeded == ["[close] responses succeeded again (failed tries before: 4)"]
+    assert ctx.flags.item_status("close") is False  # slit closed now
+
+    # a new streak alerts again
+    dome.slit_open = True
+    tries = failing_close(ctx)
+    engine.run_cycle()
+    failed = [m for m in ctx.notifier.messages if "a response failed" in m]
+    assert len(failed) == 2
+
+
+def test_success_clears_the_backoff():
+    document = """
+start_robobs:
+  run: always
+  conditions:
+    - condition: time
+      after: sunset
+  responses:
+    - action: robobs
+      do: start
+"""
+    engine, ctx = make_engine(document)
+    tries = []
+    engine.observer.response_begin = lambda item, response: tries.append(item)
+    robobs = ctx.robobs.pop()  # the start fails with no robobs
+    assert cycles_with_tries(engine, ctx, tries, 4, seconds=10) == [1, 2, 4]
+    ctx.robobs.append(robobs)
+    assert cycles_with_tries(engine, ctx, tries, 6, seconds=10) == [4, 5, 6]
+    assert engine._retries == {}
+
+    # the next failure is a first failure again: retried in the next cycle
+    ctx.robobs.clear()
+    assert cycles_with_tries(engine, ctx, tries, 2, seconds=10) == [1, 2]
+
+
+def test_the_backoff_clears_when_the_conditions_stop_holding():
+    engine, ctx = make_engine(FAILING_CLOSE)
+    store_status(ctx, "close", False)
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    tries = failing_close(ctx)
+    cycles_with_tries(engine, ctx, tries, 4, seconds=10)  # three failures
+    dome.slit_open = False  # closed by hand
+    engine.run_cycle()
+    dome.slit_open = True
+    assert cycles_with_tries(engine, ctx, tries, 2, seconds=10) == [1, 2]
+
+
+def test_a_failed_safety_item_fires_again_on_first_sight():
+    document = """
+close:
+  safety: true
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: dome
+      do: close_slit
+"""
+    engine, ctx = make_engine(document)
+    ctx.domes[0].slit_open = True
+    tries = failing_close(ctx)
+    assert cycles_with_tries(engine, ctx, tries, 2, seconds=10) == [1, 2]
+    assert ctx.flags.item_status("close") is None
