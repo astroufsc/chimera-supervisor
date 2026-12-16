@@ -316,11 +316,23 @@ def test_flag_is_and_is_not():
     ).passed
 
 
-def test_flag_accepts_legacy_integer():
-    condition = parse_condition(
-        {"condition": "flag", "instrument": "dome", "is": 1}, "test"
-    )
-    assert condition.value == "ready"
+def test_flag_refuses_a_number():
+    with pytest.raises(ConfigError, match="write one of unset, ready"):
+        parse_condition({"condition": "flag", "instrument": "dome", "is": 1}, "test")
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"condition": "time", "after": "sunset", "offset": -2},
+        {"condition": "humidity", "below": 80, "for": 5},
+        {"condition": "rain", "state": "dry", "for": "30"},
+        {"condition": "ask_operator", "question": "Open?", "timeout": 120},
+    ],
+)
+def test_condition_duration_needs_a_unit(cfg):
+    with pytest.raises(ConfigError, match="has no unit: write"):
+        parse_condition(cfg, "test")
 
 
 def test_flag_lock_keys():

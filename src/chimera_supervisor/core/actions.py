@@ -733,7 +733,7 @@ class AskOperatorAction(Action):
         timeout = datetime.timedelta(seconds=60)
         if "timeout" in cfg:
             try:
-                timeout = parse_duration(cfg["timeout"], default_unit="s")
+                timeout = parse_duration(cfg["timeout"])
             except ValueError as e:
                 raise ConfigError(
                     f"action: ask_operator: timeout: {e}", source=source
@@ -808,8 +808,12 @@ class RunScriptAction(Action):
         )
         timeout = cls._DEFAULT_TIMEOUT
         if "timeout" in cfg:
-            # bare numbers are seconds, like the operator ask timeouts
-            timeout = parse_duration(cfg["timeout"], default_unit="s")
+            try:
+                timeout = parse_duration(cfg["timeout"])
+            except ValueError as e:
+                raise ConfigError(
+                    f"action: run_script: timeout: {e}", source=source
+                ) from None
             if timeout <= datetime.timedelta(0):
                 raise ConfigError(
                     f"action: run_script: timeout must be positive, got {cfg['timeout']!r}",

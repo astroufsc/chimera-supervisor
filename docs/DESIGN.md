@@ -64,7 +64,7 @@ checklist:
     conditions:                 # ALL must hold (AND); OR = write a second item
       - condition: time
         after: sunset           # sunset|sunrise, *_twilight_begin|*_twilight_end, "HH:MM" UT
-        offset: -2h             # "30m", "-2h", "1h30m", or plain hours (float)
+        offset: -2h             # "30m", "-2h", "1h30m": the unit is required
       - condition: dome
         slit: closed            # slit/flap: open|closed
       - condition: flag
@@ -141,8 +141,9 @@ Action catalog:
 | `StopAll` | `action: stop_all` |
 | `Question` | `action: ask_operator, question:, timeout:` |
 
-Durations accept `"90s"`, `"30m"`, `"2h"`, `"1h30m"`, or bare numbers
-(hours for `offset:`/`for:`, seconds for `timeout:` — matching legacy units).
+Durations accept `"90s"`, `"30m"`, `"2h"` and `"1h30m"`. A bare number has
+no unit and is refused when the file loads. A flag is a name (`ready`), never
+the number of the 1.x format (`1`).
 
 ### Legacy format
 

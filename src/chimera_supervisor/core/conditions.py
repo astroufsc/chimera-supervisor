@@ -169,7 +169,7 @@ class TimeCondition(Condition):
         offset = datetime.timedelta(0)
         if "offset" in cfg:
             try:
-                offset = parse_duration(cfg["offset"], default_unit="h")
+                offset = parse_duration(cfg["offset"])
             except ValueError as e:
                 raise ConfigError(
                     f"condition: time: offset: {e}", source=source
@@ -475,7 +475,7 @@ class WeatherThresholdCondition(Condition):
         duration = None
         if "for" in cfg:
             try:
-                duration = parse_duration(cfg["for"], default_unit="h")
+                duration = parse_duration(cfg["for"])
             except ValueError as e:
                 raise ConfigError(f"{label}: for: {e}", source=source) from None
         return cls(
@@ -651,7 +651,7 @@ class RainCondition(Condition):
         duration = None
         if "for" in cfg:
             try:
-                duration = parse_duration(cfg["for"], default_unit="h")
+                duration = parse_duration(cfg["for"])
             except ValueError as e:
                 raise ConfigError(f"{label}: for: {e}", source=source) from None
         return cls(state=state, duration=duration)
@@ -758,11 +758,8 @@ class FlagCondition(Condition):
         if test in ("is", "is_not"):
             try:
                 value = InstrumentOperationFlag.parse(cfg[test]).value
-            except (ValueError, IndexError):
-                raise ConfigError(
-                    f"condition: flag: unknown instrument flag {cfg[test]!r}",
-                    source=source,
-                ) from None
+            except ValueError as e:
+                raise ConfigError(f"condition: flag: {e}", source=source) from None
         else:
             value = as_str(cfg[test], kind="condition: flag", key=test, source=source)
         instrument = as_str(
@@ -815,7 +812,7 @@ class AskOperatorCondition(Condition):
         timeout = datetime.timedelta(seconds=60)
         if "timeout" in cfg:
             try:
-                timeout = parse_duration(cfg["timeout"], default_unit="s")
+                timeout = parse_duration(cfg["timeout"])
             except ValueError as e:
                 raise ConfigError(
                     f"condition: ask_operator: timeout: {e}", source=source

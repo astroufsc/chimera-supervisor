@@ -1,33 +1,35 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
-"""Human-readable duration parsing ("2h", "30m", "1h30m", "90s")."""
+"""Duration parsing: numbers with their units ("2h", "30m", "1h30m", "90s")."""
 
 import datetime
 import re
 
 _PART = re.compile(r"(?P<value>[+-]?\d+(?:\.\d+)?)\s*(?P<unit>[hms])", re.IGNORECASE)
+_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
 _UNIT_SECONDS = {"h": 3600.0, "m": 60.0, "s": 1.0}
 
 
-def parse_duration(value: object, default_unit: str = "h") -> datetime.timedelta:
+def parse_duration(value: object) -> datetime.timedelta:
     """Parse a duration.
 
-    Accepts ``"2h"``, ``"30m"``, ``"90s"``, combinations (``"1h30m"``) and
-    bare numbers, which are interpreted in ``default_unit`` (hours for
-    condition offsets, seconds for operator timeouts — matching the units the
-    legacy config format used).  A leading sign applies to the whole string.
+    Accepts ``"2h"``, ``"30m"``, ``"90s"`` and combinations (``"1h30m"``).
+    A leading sign applies to the whole string. A number without a unit is
+    refused, and the error says how to write it with one.
     """
     if isinstance(value, datetime.timedelta):
         return value
     if isinstance(value, bool):
         raise ValueError(f"not a duration: {value!r}")
-    if isinstance(value, (int, float)):
-        return datetime.timedelta(seconds=float(value) * _UNIT_SECONDS[default_unit])
 
     text = str(value).strip()
     if not text:
         raise ValueError("empty duration")
+    if _NUMBER.fullmatch(text):
+        raise ValueError(
+            f"duration {text} has no unit: write {text}h, {text}m or {text}s"
+        )
 
     sign = 1.0
     if text[0] in "+-":
@@ -36,12 +38,7 @@ def parse_duration(value: object, default_unit: str = "h") -> datetime.timedelta
 
     matches = list(_PART.finditer(text))
     if not matches:
-        try:
-            return datetime.timedelta(
-                seconds=sign * float(text) * _UNIT_SECONDS[default_unit]
-            )
-        except ValueError:
-            raise ValueError(f"not a duration: {value!r}") from None
+        raise ValueError(f"not a duration: {value!r}")
 
     consumed = "".join(m.group(0) for m in matches).replace(" ", "")
     if consumed != text.replace(" ", ""):

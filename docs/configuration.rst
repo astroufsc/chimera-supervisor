@@ -50,9 +50,11 @@ Semantics
 Durations
 ---------
 
-Anywhere a duration is accepted: ``"90s"``, ``"30m"``, ``"2h"``,
-``"1h30m"``, or a bare number — hours for ``offset:``/``for:``, seconds for
-``timeout:`` (matching the units the legacy format used).
+Anywhere a duration is accepted (``offset:``, ``for:``, ``timeout:``):
+``"90s"``, ``"30m"``, ``"2h"``, ``"1h30m"``, with an optional leading sign
+(``-2h``). A duration must name its unit: a bare number such as ``for: 5``
+is refused when the file loads, and the error says how to write it
+(``5h``, ``5m`` or ``5s``).
 
 Conditions
 ----------
@@ -123,6 +125,8 @@ what rain later does to the humidity or the cloud cover::
     - condition: flag
       instrument: dome
       locked_with_key: dew     # or not_locked_with_key:
+
+  A flag is a name. A number (``is: 1``) is refused when the file loads.
 
 ``ask_operator`` — ask via the notifier (Telegram); passes on "yes"::
 
