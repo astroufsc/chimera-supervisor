@@ -37,9 +37,10 @@ Concepts
   close / lock / error``). Locks are held by named keys; every key must be
   released before a locked instrument can operate again (e.g. a ``dew`` lock
   and an ``operator`` lock must both be lifted).
-* Weather conditions are **fail-safe**: when no weather station has fresh
-  data, "is it unsafe?" thresholds pass and "can we reopen?" (``for:``)
-  thresholds fail.
+* Weather conditions take the **unsafe extreme** of the fresh stations, so
+  a close fires on any station and a reopen needs them all. With no fresh
+  data a weather condition is unknown: a ``safety: true`` item counts that
+  as a pass, and any other item keeps its stored status.
 
 Configuration
 -------------

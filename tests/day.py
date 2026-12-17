@@ -11,6 +11,8 @@ supply:
 
 - the flags start as after a first start and the operator's bootstrap:
   every role READY, the weather station flags UNSET;
+- the snapshot at the start of each cycle reads the same fakes that take
+  the commands;
 - the weather is fine all day, and every station has fresh data;
 - a parked or unparked telescope sets the telescope and dome flags, and the
   scheduler's state sets the scheduler flag, as the controller's event
@@ -260,13 +262,18 @@ class Observatory:
         self.robobs.scheduler = self.scheduler
         self.switches: dict[str, FakeSwitch] = {}
         self.notifier = RecordingNotifier()
+        roles = {
+            "telescopes": [self.telescope],
+            "domes": [self.dome],
+            "weather_stations": self.stations,
+            "schedulers": [self.scheduler],
+            "robobs": [self.robobs],
+        }
         self.ctx = Context(
             site=self.site,
-            telescopes=[self.telescope],
-            domes=[self.dome],
-            weather_stations=self.stations,
-            schedulers=[self.scheduler],
-            robobs=[self.robobs],
+            **roles,
+            # the snapshot reads the same fakes that take the commands
+            readers=roles,
             flags=self.store,
             notifier=self.notifier,
             resolve=self._resolve,
