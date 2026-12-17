@@ -4,9 +4,10 @@
 """A day at each site, compared with a golden timeline.
 
 For each site checklist in tests/fixtures/sites/ and each date, the driver
-in tests/day.py steps a fake clock from local noon through 24 h, one engine
-cycle a minute, with the real sun of the site.  The timeline of the items
-that fired is compared with tests/fixtures/timelines/<site>-<date>.txt.
+in tests/day.py steps a fake clock from local noon through 24 h, one cycle
+of the safety loop and one of the main loop a minute, with the real sun of
+the site.  The timeline of the items that fired is compared with
+tests/fixtures/timelines/<site>-<date>.txt.
 
 A change of behavior changes the timelines.  To write them again, run
 
@@ -20,8 +21,6 @@ import os
 import pathlib
 
 import pytest
-
-from chimera_supervisor.core.checklist import load_directory
 
 from .day import SiteSpec, run_day
 
@@ -48,9 +47,11 @@ DAYS = [
 
 @pytest.mark.parametrize("site, date, utc_offset", DAYS)
 def test_a_day_at_the_site(site, date, utc_offset):
-    items = load_directory(FIXTURES / "sites" / site)
     timeline = run_day(
-        SITES[site], items, datetime.date.fromisoformat(date), utc_offset
+        SITES[site],
+        FIXTURES / "sites" / site,
+        datetime.date.fromisoformat(date),
+        utc_offset,
     )
 
     golden = FIXTURES / "timelines" / f"{site}-{date}.txt"
