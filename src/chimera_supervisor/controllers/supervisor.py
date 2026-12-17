@@ -385,7 +385,8 @@ class Supervisor(ChimeraObject):
             self.engine.load(items)
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
-            f"({len(self.engine.manual_items())} manual)"
+            f"({len(self.engine.manual_items())} manual, "
+            f"{len(self.engine.safety_items())} safety)"
         )
         if not items:
             # an empty checklist is a running supervisor that supervises
@@ -437,6 +438,9 @@ class Supervisor(ChimeraObject):
 
     def menu_items(self) -> list[str]:
         return self.engine.menu_items()
+
+    def safety_items(self) -> list[str]:
+        return self.engine.safety_items()
 
     def activate(self, name: str) -> bool:
         item = self.engine.item(name)
