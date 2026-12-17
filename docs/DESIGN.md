@@ -112,7 +112,7 @@ Full condition catalog (legacy `type`/`mode` → new form):
 | `CheckTelescope ±5` | `state: m1_warmer_than_front_ring / m1_cooler_than_front_ring` |
 | `CheckWeatherStation mode 0/1, index` | `condition: weather_station, station: N, state: ok/stale` |
 | `CheckHumidity 0 / 1` | `condition: humidity, above: X` / `below: X, for: 1h` |
-| `CheckTemperature 0 / 1` | `condition: temperature, below: X` / `above: X, for: 1h` |
+| `CheckTemperature 0 / 1` | `condition: temperature, station: 0, below: X` / `above: X, for: 1h` |
 | `CheckWindSpeed 0 / 1` | `condition: wind_speed, above: X` / `below: X, for: 1h` |
 | `CheckTransparency 0 / 1` | `condition: transparency, below: X` / `above: X, for: 1h` |
 | `CheckDew 0 / 1 (tempdiff)` | `condition: dew_gap, below: X` / `above: X, for: 1h` (gap = T − T_dew) |
@@ -170,6 +170,9 @@ photo_verify_ssl:        NEW  verify TLS on send_photo fetches (default True;
                               private-network hosts are trusted regardless)
 freq:                    unchanged (Hz)
 max_weather_age:         was max_mins (minutes)
+weather_quantities:      NEW  station name or location -> the quantities taken from it
+proxy_timeout:           NEW  bound on each call through the command proxies (s, default 300)
+read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
 ```
 
 ## Repository split
@@ -230,8 +233,8 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 ## Engine semantics
 
 - A condition gives pass, fail or unknown. A condition that raises gives
-  unknown, with the exception in its message. Missing weather data keeps the
-  answers that the conditions give for it (see `docs/configuration.rst`).
+  unknown, with the exception in its message. Missing weather data makes a
+  weather condition unknown (see `docs/configuration.rst`).
 - Conditions are evaluated in order. The first failure stops the item, and
   the item fails (short-circuit AND). An unknown condition does not stop the
   item: if no later condition fails, the item is unknown. If every condition
@@ -275,6 +278,72 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 - Instrument locking: an instrument may hold several named keys; every key
   must be released before the flag leaves `lock`. Same behavior as before,
   now in `StateStore` with tests.
+
+### The snapshot
+
+Each cycle starts with one read of the instruments, `core/snapshot.py`.
+The engine puts it on the context as `ctx.snapshot`, a `Snapshot`, and the
+conditions can compare its values instead of calling the instruments.
+The `dome` and `telescope` conditions read only the snapshot and make no
+calls. When the value they need is unknown, or there is no snapshot, they
+are unknown, with the reason in their message. The actions still send
+their commands through the command proxies. A command does not change the
+snapshot of its cycle: the items after it in the same cycle see the values
+from the start of the cycle, and the next cycle sees the result. If an
+earlier item closed the dome, a later close reads the slit before its
+command, finds it closed and sends nothing.
+
+- The controller makes two proxies for each instrument: the command
+  proxies (`ctx.domes`, …) with `proxy_timeout`, and the reader proxies
+  (`ctx.readers`) with `read_timeout`. A chimera proxy has one timeout, so
+  the two sets are separate objects. The snapshot reads only through the
+  reader proxies.
+- The snapshot reads the domes, telescopes, weather stations, schedulers
+  and robobs. Each instrument is read on its own thread, so they are read
+  in parallel, and the values of one instrument are read one after the
+  other. The snapshot waits at most `read_timeout` for all of them. An
+  instrument whose read from an earlier snapshot has not ended is not asked
+  again, and all its values are unknown.
+- Each value is a `Reading(value, error, read_at)`. When the read raised or
+  did not answer in time, `error` says why and the value is unknown
+  (`reading.unknown`). A value of NaN is unknown too. `read_at` is
+  on the clock of the snapshot. The time of the snapshot (`Snapshot.time`)
+  is the cycle time, `ctx.utcnow()`.
+- A role that is not configured, or whose proxies did not resolve, has no
+  readings: `Snapshot.require(role)` raises `RoleUnavailableError`, as
+  `ctx.require(role)` does.
+- `READS` in `core/snapshot.py` lists the keys of each role, with the
+  function that reads each one. To read a new value, add a line there.
+- Each cycle logs, at debug level, how long the snapshot took. A failed
+  read is logged as a warning when its error starts or changes, and once
+  when it reads again.
+
+### Weather
+
+`core/weather.py` takes the weather values of a cycle from the stations in
+the snapshot. The weather conditions read nothing else.
+
+- A station is fresh when its time stamp (`measured_at`) is younger than
+  `max_weather_age` and at most `FUTURE_TOLERANCE` (2 min) ahead of the
+  snapshot time. A value counts when its read worked and it is inside
+  `RANGES`: humidity and transparency 0 to 100 %, temperature -60 to
+  60 °C, dew point -80 to 60 °C, wind speed 0 to 75 m/s.
+- The thresholds compare the unsafe extreme of the fresh values: the
+  highest humidity, wind speed and dew point, and the lowest transparency
+  and dew gap. It rains when any fresh station reports rain. A close then
+  fires on any station, and a release needs every station.
+- Temperature has no unsafe direction, so a `temperature` condition must
+  name one station (`station:`, an index like `weather_station`), and the
+  loader refuses it without one. The legacy converter gives
+  `CheckTemperature` station 0, with a warning.
+- With no fresh value the condition is unknown, with the reason of each
+  station, and a `for:` streak is forgotten.
+- `ctx.weather_quantities` (from the controller key `weather_quantities`)
+  says which quantities each station gives. The snapshot still reads every
+  quantity of every station: a read that fails is logged by the snapshot.
+- After each snapshot, `StationLog` logs each station that is stale or
+  ahead of the cycle time, and each value out of range, when that starts
+  or changes, and once when it is used again.
 
 ## Operator interfaces (Telegram now, Slack-ready)
 

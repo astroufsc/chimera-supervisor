@@ -22,6 +22,7 @@
 09-24 08:20 UT  09-24 05:20 local  sun   -7.7  opop_refresh
 09-24 08:20 UT  09-24 05:20 local  sun   -7.7  ssa_refresh
 09-24 08:31 UT  09-24 05:31 local  sun   -4.7  lock_dome_at_hard_cutoff
+09-24 08:31 UT  09-24 05:31 local  sun   -4.7  close_while_locked_dome
 09-24 08:44 UT  09-24 05:44 local  sun   -1.3  park_telescope_after_flats
 09-24 09:20 UT  09-24 06:20 local  sun   +6.2  qc_pass_final
 09-24 09:20 UT  09-24 06:20 local  sun   +6.2  make_queue

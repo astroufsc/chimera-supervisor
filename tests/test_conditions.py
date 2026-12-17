@@ -9,15 +9,37 @@ from chimera_supervisor.core.conditions import (
     TransientMemory,
     parse_condition,
 )
-from chimera_supervisor.core.exceptions import ConfigError
+from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.exceptions import ConfigError, RoleUnavailableError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
+from chimera_supervisor.core.snapshot import Reading, Snapshot
 
-from .fakes import FakeSite, make_context
+from .fakes import UT, FakeSite, FakeWeatherStation, make_context
 
 
 def evaluate(cfg, ctx, memory=None):
+    """Read the snapshot of the fakes, then evaluate one condition."""
+    Engine(ctx=ctx, store=ctx.flags).take_snapshot()
     condition = parse_condition(cfg, "test")
     return condition.evaluate(ctx, memory or TransientMemory())
+
+
+def evaluate_on(snapshot, cfg):
+    """Evaluate one condition on ``snapshot``, with no instrument to call."""
+    ctx = make_context(readers={})
+    ctx.telescopes, ctx.domes = [], []
+    ctx.snapshot = snapshot
+    return parse_condition(cfg, "test").evaluate(ctx, TransientMemory())
+
+
+def readings(**values):
+    """Readings at UT: a value, or an exception for an unknown one."""
+    return {
+        key: Reading(None, str(value), UT)
+        if isinstance(value, Exception)
+        else Reading(value, None, UT)
+        for key, value in values.items()
+    }
 
 
 # ----------------------------------------------------------------------
@@ -100,6 +122,68 @@ def test_telescope_m1_temperature():
     ).passed
 
 
+def test_dome_reads_the_snapshot_not_the_dome():
+    snapshot = Snapshot(time=UT, domes=(readings(slit_open=True, flap_open=False),))
+    assert evaluate_on(snapshot, {"condition": "dome", "slit": "open"}).passed
+    assert evaluate_on(snapshot, {"condition": "dome", "flap": "closed"}).passed
+
+
+def test_an_unknown_dome_reading_is_unknown():
+    reason = "no answer within 10 s"
+    snapshot = Snapshot(time=UT, domes=(readings(slit_open=TimeoutError(reason)),))
+    result = evaluate_on(snapshot, {"condition": "dome", "slit": "closed"})
+    assert result.passed is None
+    assert result.message == f"dome slit is unknown: {reason}"
+
+
+def test_no_snapshot_is_unknown():
+    ctx = make_context()
+    result = parse_condition({"condition": "dome", "slit": "open"}, "t").evaluate(
+        ctx, TransientMemory()
+    )
+    assert result.passed is None
+    assert "no snapshot" in result.message
+
+
+def test_a_role_without_instruments_raises():
+    with pytest.raises(RoleUnavailableError):
+        evaluate_on(Snapshot(time=UT), {"condition": "telescope", "state": "parked"})
+
+
+def test_telescope_reads_the_snapshot_not_the_telescope():
+    snapshot = Snapshot(
+        time=UT,
+        telescopes=(
+            readings(
+                parked=False,
+                tracking=True,
+                slewing=OSError("port closed"),
+                sensors={"TM1": 14.0, "FrontRing": 12.0},
+            ),
+        ),
+    )
+    assert evaluate_on(snapshot, {"condition": "telescope", "state": "tracking"}).passed
+    assert evaluate_on(snapshot, {"condition": "telescope", "state": "unparked"}).passed
+    result = evaluate_on(snapshot, {"condition": "telescope", "state": "not_slewing"})
+    assert result == (None, "telescope slewing is unknown: port closed")
+    assert evaluate_on(
+        snapshot, {"condition": "telescope", "state": "m1_warmer_than_front_ring"}
+    ).passed
+
+
+def test_m1_without_its_sensors_is_unknown():
+    m1 = {"condition": "telescope", "state": "m1_cooler_than_front_ring"}
+    snapshot = Snapshot(time=UT, telescopes=(readings(sensors={"TM1": 10.0}),))
+    assert evaluate_on(snapshot, m1) == (None, "telescope has no sensor FrontRing")
+    snapshot = Snapshot(
+        time=UT, telescopes=(readings(sensors=TimeoutError("no answer")),)
+    )
+    assert evaluate_on(snapshot, m1) == (
+        None,
+        "telescope sensors are unknown: no answer",
+    )
+
+
 def test_weather_station_health():
     ctx = make_context()
     assert evaluate(
@@ -136,15 +220,16 @@ def test_dew_gap_below():
     assert not evaluate({"condition": "dew_gap", "below": 4}, ctx).passed
 
 
-def test_stale_data_is_fail_safe():
+def test_no_fresh_data_is_unknown_and_forgets_the_streak():
     ctx = make_context()
     ctx.weather_stations[0].stale = True
-    # bare threshold: assume the weather is bad
-    assert evaluate({"condition": "wind_speed", "above": 15}, ctx).passed
-    # duration threshold (reopen-style): never pass on stale data
-    assert not evaluate(
-        {"condition": "wind_speed", "below": 15, "for": "1h"}, ctx
-    ).passed
+    result = evaluate({"condition": "wind_speed", "above": 15}, ctx)
+    assert result == (None, "no fresh wind speed: station 0: stale")
+    memory = TransientMemory()
+    memory.set(ctx.utcnow() - datetime.timedelta(hours=2))
+    cfg = {"condition": "wind_speed", "below": 15, "for": "1h"}
+    assert evaluate(cfg, ctx, memory).passed is None
+    assert memory.get() is None
 
 
 def test_duration_threshold_requires_elapsed_time():
@@ -185,7 +270,7 @@ def test_duration_threshold_restarts_after_stale_data():
     cfg = {"condition": "wind_speed", "below": 10, "for": "1h"}
 
     ctx.weather_stations[0].stale = True
-    assert not evaluate(cfg, ctx, memory).passed
+    assert evaluate(cfg, ctx, memory).passed is None
     assert memory.get() is None
 
     ctx.weather_stations[0].stale = False
@@ -195,27 +280,36 @@ def test_duration_threshold_restarts_after_stale_data():
     assert memory.get() == ctx.utcnow()
 
 
+def stations(ctx, *fakes):
+    """Replace the weather stations, for the commands and the reads."""
+    ctx.weather_stations = list(fakes)
+    ctx.readers["weather_stations"] = list(fakes)
+
+
 def test_second_station_used_when_first_is_stale():
     ctx = make_context()
-    from .fakes import FakeWeatherStation
-
-    ctx.weather_stations[0].stale = True
-    ctx.weather_stations.append(FakeWeatherStation(humidity=95.0))
+    stale = FakeWeatherStation(humidity=20.0)
+    stale.stale = True
+    stations(ctx, stale, FakeWeatherStation(humidity=95.0))
     assert evaluate({"condition": "humidity", "above": 90}, ctx).passed
+    assert not evaluate({"condition": "humidity", "below": 90}, ctx).passed
 
 
 def test_nan_reading_is_treated_as_unavailable():
     # A station without a given sensor reports NaN (chimera convention);
     # it must be skipped, not silently compared (NaN comparisons are false).
     ctx = make_context()
-    from .fakes import FakeWeatherStation
-
-    ctx.weather_stations[0].stale = True
-    ctx.weather_stations.append(FakeWeatherStation(humidity=float("nan")))
-    # no usable humidity anywhere: bare threshold fail-safes to unsafe
-    assert evaluate({"condition": "humidity", "above": 90}, ctx).passed
+    stale = FakeWeatherStation()
+    stale.stale = True
+    nan = FakeWeatherStation(humidity=float("nan"))
+    stations(ctx, stale, nan)
+    result = evaluate({"condition": "humidity", "above": 90}, ctx)
+    assert result.passed is None
+    assert "station 1: humidity unknown (ValueError: not a number (NaN))" in (
+        result.message
+    )
     # ... and a fresh station AFTER the NaN one is still found
-    ctx.weather_stations.append(FakeWeatherStation(humidity=95.0))
+    stations(ctx, stale, nan, FakeWeatherStation(humidity=95.0))
     assert evaluate({"condition": "humidity", "above": 90}, ctx).passed
     assert not evaluate({"condition": "humidity", "below": 90}, ctx).passed
 
@@ -233,24 +327,19 @@ def test_rain_state_raining_and_dry():
 
 def test_rain_station_without_sensor_is_skipped():
     ctx = make_context()
-    from .fakes import FakeWeatherStation
-
-    ctx.weather_stations[0].values["raining"] = None  # no rain sensor here
-    ctx.weather_stations.append(FakeWeatherStation(raining=True))
+    stations(ctx, FakeWeatherStation(raining=None), FakeWeatherStation(raining=True))
     assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
 
 
-def test_rain_fail_safe_when_no_station_answers():
-    # every station stale or sensorless: assume the worst in both directions,
-    # so a dead sensor closes the site and never releases it
+def test_rain_is_unknown_when_no_station_answers():
     ctx = make_context()
     ctx.weather_stations[0].stale = True
-    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
-    assert not evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed is None
+    assert evaluate({"condition": "rain", "state": "dry"}, ctx).passed is None
     ctx.weather_stations[0].stale = False
     ctx.weather_stations[0].values["raining"] = None
-    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
-    assert not evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed is None
+    assert evaluate({"condition": "rain", "state": "dry"}, ctx).passed is None
 
 
 def test_rain_dry_for_duration_needs_the_full_streak():

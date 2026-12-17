@@ -32,7 +32,15 @@ def make_engine(document, ctx=None):
 
 
 def evaluate(cfg, ctx, memory=None):
+    """Read the snapshot of the fakes, then evaluate one condition."""
+    Engine(ctx=ctx, store=ctx.flags).take_snapshot()
     return parse_condition(cfg, "test").evaluate(ctx, memory or TransientMemory())
+
+
+def add_station(ctx, station):
+    """One more weather station, for the commands and the reads."""
+    ctx.weather_stations.append(station)
+    ctx.readers["weather_stations"].append(station)
 
 
 def advance(ctx, **delta):
@@ -294,9 +302,9 @@ def test_hung_command_does_not_stop_the_rest_of_a_close():
 
 @pytest.mark.parametrize("how", ["raise", "hang"])
 def test_failed_guard_read_keeps_a_normal_item_as_it_was(how):
-    """A condition that raises is unknown, so a normal item neither fires
-    nor rewrites its stored status while the read fails. It fires on the
-    first cycle after the read works again."""
+    """A failed read in the snapshot is unknown, so a normal item neither
+    fires nor rewrites its stored status while the read fails. It fires on
+    the first cycle after the read works again."""
     engine, ctx = make_engine(close_on_wind(safety=False))
     store_status(ctx, "close_on_wind", False)
     dome = ctx.domes[0]
@@ -391,15 +399,19 @@ def test_station_is_stale_at_the_maximum_age():
     assert not evaluate(HEALTHY, ctx).passed
 
 
-def test_future_timestamp_counts_as_fresh():
-    """A measurement stamped a day ahead passes the age check, and its
-    values are used."""
+def test_future_timestamp_is_fresh_only_up_to_two_minutes_ahead():
+    """A measurement stamped up to 2 min ahead of the cycle is fresh. One
+    stamped further ahead is not, and its values are not used."""
     ctx = make_context()
     station = ctx.weather_stations[0]
-    station.age = -datetime.timedelta(days=1)
     station.values["humidity"] = 60.0
+    station.age = -datetime.timedelta(minutes=2)
     assert evaluate(HEALTHY, ctx).passed
-    assert not evaluate({"condition": "humidity", "above": 85}, ctx).passed
+    assert evaluate({"condition": "humidity", "above": 85}, ctx).passed is False
+
+    station.age = -datetime.timedelta(days=1)
+    assert not evaluate(HEALTHY, ctx).passed
+    assert evaluate({"condition": "humidity", "above": 85}, ctx).passed is None
 
 
 @pytest.mark.parametrize("how", ["raise", "hang"])
@@ -407,32 +419,33 @@ def test_failed_timestamp_read_counts_as_stale(how):
     ctx = make_context()
     break_method(ctx.weather_stations[0], "get_last_measurement_time", how)
     assert not evaluate(HEALTHY, ctx).passed
-    # with no fresh station: a bare threshold passes, a `for:` one does not
-    assert evaluate({"condition": "humidity", "above": 85}, ctx).passed
-    assert not evaluate(
-        {"condition": "humidity", "below": 85, "for": "15m"}, ctx
-    ).passed
+    # with no fresh station every threshold is unknown
+    assert evaluate({"condition": "humidity", "above": 85}, ctx).passed is None
+    assert (
+        evaluate({"condition": "humidity", "below": 85, "for": "15m"}, ctx).passed
+        is None
+    )
 
 
 @pytest.mark.parametrize("how", ["raise", "hang"])
-def test_failed_value_read_goes_to_the_next_station(how):
+def test_failed_value_read_leaves_the_other_stations(how):
     ctx = make_context()
     ctx.weather_stations[0].values["humidity"] = 60.0
     break_method(ctx.weather_stations[0], "humidity", how)
-    assert evaluate({"condition": "humidity", "above": 85}, ctx).passed
+    assert evaluate({"condition": "humidity", "above": 85}, ctx).passed is None
 
-    ctx.weather_stations.append(FakeWeatherStation(humidity=60.0))
-    assert not evaluate({"condition": "humidity", "above": 85}, ctx).passed
+    add_station(ctx, FakeWeatherStation(humidity=60.0))
+    assert evaluate({"condition": "humidity", "above": 85}, ctx).passed is False
 
 
-def test_first_fresh_station_decides():
-    """The first station with fresh data gives the value, whatever the
-    other stations say."""
+def test_the_unsafe_extreme_of_the_fresh_stations_decides():
+    """The highest humidity of the fresh stations gives the value, and rain
+    at any of them is rain."""
     ctx = make_context()
     ctx.weather_stations[0].values.update(humidity=60.0, raining=False)
-    ctx.weather_stations.append(FakeWeatherStation(humidity=97.0, raining=True))
-    assert not evaluate({"condition": "humidity", "above": 85}, ctx).passed
-    assert not evaluate({"condition": "rain", "state": "raining"}, ctx).passed
+    add_station(ctx, FakeWeatherStation(humidity=97.0, raining=True))
+    assert evaluate({"condition": "humidity", "above": 85}, ctx).passed
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
 
 
 def test_nan_on_every_quantity_counts_as_no_data():
@@ -445,34 +458,32 @@ def test_nan_on_every_quantity_counts_as_no_data():
         sky_transparency=float("nan"),
     )
     for kind in ("humidity", "wind_speed", "transparency", "dew_point", "dew_gap"):
-        assert evaluate({"condition": kind, "above": 0}, ctx).passed, kind
-        assert not evaluate({"condition": kind, "above": 0, "for": "1m"}, ctx).passed, (
-            kind
-        )
+        assert evaluate({"condition": kind, "above": 0}, ctx).passed is None, kind
+        cfg = {"condition": kind, "above": 0, "for": "1m"}
+        assert evaluate(cfg, ctx).passed is None, kind
 
 
 def test_nan_temperature_makes_the_dew_gap_unknown():
     ctx = make_context()
     ctx.weather_stations[0].values["temperature"] = float("nan")
-    # T - T_dew is NaN, so the station is skipped and the bare threshold
-    # takes its no-data answer
-    assert evaluate({"condition": "dew_gap", "below": 4}, ctx).passed
-    assert evaluate({"condition": "dew_gap", "above": 4}, ctx).passed
+    # the temperature is unknown, so the station gives no dew gap
+    assert evaluate({"condition": "dew_gap", "below": 4}, ctx).passed is None
+    assert evaluate({"condition": "dew_gap", "above": 4}, ctx).passed is None
 
 
 @pytest.mark.parametrize("how", ["raise", "hang"])
 def test_failed_rain_read_counts_as_no_sensor(how):
     ctx = make_context()
     break_method(ctx.weather_stations[0], "is_raining", how)
-    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed
-    assert not evaluate({"condition": "rain", "state": "dry"}, ctx).passed
+    assert evaluate({"condition": "rain", "state": "raining"}, ctx).passed is None
+    assert evaluate({"condition": "rain", "state": "dry"}, ctx).passed is None
 
-    ctx.weather_stations.append(FakeWeatherStation(raining=False))
+    add_station(ctx, FakeWeatherStation(raining=False))
     assert evaluate({"condition": "rain", "state": "dry"}, ctx).passed
 
 
 def test_dry_streak_restarts_after_a_stale_gap():
-    """With no fresh data a ``for:`` condition is false and forgets its
+    """With no fresh data a ``for:`` condition is unknown and forgets its
     start time, so the streak starts again at the first dry reading after
     the gap."""
     ctx = make_context()
@@ -485,7 +496,7 @@ def test_dry_streak_restarts_after_a_stale_gap():
 
     advance(ctx, minutes=31)
     station.stale = True
-    assert not evaluate(cfg, ctx, memory).passed
+    assert evaluate(cfg, ctx, memory).passed is None
     assert memory.get() is None
 
     station.stale = False
