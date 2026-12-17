@@ -104,9 +104,13 @@ class Engine:
     #: when set, each response runs on a thread of its own, and
     #: :meth:`run_responses` waits for it at most :meth:`deadline` seconds
     response_deadline: float | None = None
-    #: called with the deadline of each response that runs with one, before
-    #: it starts; the controller writes it into the heartbeat of the main loop
+    #: called before each response with the seconds that it may take: its
+    #: deadline, or ``response_bound`` when it runs without one; the
+    #: controller writes it into the heartbeat of the loop
     response_started: Callable[[float], None] | None = None
+    #: the seconds that a response without a deadline may take, for
+    #: ``response_started``; None: it is not called for such a response
+    response_bound: float | None = None
 
     def __post_init__(self) -> None:
         self.items: list[ChecklistItem] = []
@@ -397,6 +401,8 @@ class Engine:
         only logged when it ends, and until then the same response fails at
         once instead of starting a second time."""
         if self.response_deadline is None:
+            if self.response_bound is not None:
+                self._notify(self.response_started, self.response_bound)
             response.execute(self.ctx)
             return
         late = self._late.get(id(response))

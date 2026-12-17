@@ -392,10 +392,13 @@ that takes long never delays a safety item.
 - After each cycle that ends without an exception, a loop rewrites its
   heartbeat file, `<heartbeat_file>.safety` or `<heartbeat_file>.main`
   (`Loop.beat`), so that a check outside chimera finds a loop that died
-  or hangs. Before each response with a deadline, the main engine calls
-  `response_started`, and the main loop writes the deadline into its line,
-  so that the check allows for a long response and still sees one that
-  runs past its deadline.
+  or hangs. Before each response, the engine calls `response_started`,
+  and the loop writes into its line the seconds that the response may
+  take: its deadline on the main loop, and `proxy_timeout` on the safety
+  loop (`Engine.response_bound`), whose commands run on the loop itself.
+  So the check allows for a long response, a close of the dome that takes
+  longer than three safety periods included, and still sees one that runs
+  past that time.
 
 ### The snapshot
 

@@ -180,6 +180,10 @@ def test_the_safety_loop_starts_again_after_a_crash(observatory, caplog):
         rain_on_an_open_dome(observatory.instruments)
 
         assert wait_for(lambda: observatory.instruments["/Dome/0"].calls)
+        # logged after the cycle of the close ends
+        assert wait_for(
+            lambda: "safety loop runs again" in [r.getMessage() for r in caplog.records]
+        )
 
     assert (
         "supervisor: the safety loop crashed (RuntimeError: boom); "
@@ -462,7 +466,10 @@ def test_a_close_that_takes_several_safety_periods_is_sent_and_announced_once(
     messages = supervisor.notifier.messages
 
     with caplog.at_level(logging.INFO, logger=supervisor.log.name):
-        rain_on_an_open_dome(observatory.instruments)
+        # the snapshots read the slit open before the rain starts
+        dome.slit_open = True
+        time.sleep(0.1)
+        observatory.instruments["/Weather/0"].values["raining"] = True
         assert dome.moving.wait(3)
         # the close takes ten safety periods
         time.sleep(0.2)
@@ -504,4 +511,20 @@ def test_the_main_heartbeat_gives_the_deadline_of_the_response_that_runs(
     assert heartbeat.read_text().split()[2] == "5"
 
     fan.release.set()
+    assert wait_for(lambda: len(heartbeat.read_text().split()) == 2)
+
+
+def test_the_safety_heartbeat_allows_for_a_command_that_runs(observatory, tmp_path):
+    dome = observatory.instruments["/Dome/0"] = SlowClosingDome()
+    observatory(CLOSE_ON_RAIN)
+    heartbeat = tmp_path / "supervisor_heartbeat.safety"
+
+    try:
+        rain_on_an_open_dome(observatory.instruments)
+        assert dome.moving.wait(3)
+        # the time that the close started, the good cycles, the bound of a
+        # command: proxy_timeout
+        assert heartbeat.read_text().split()[2] == "300"
+    finally:
+        dome.release.set()
     assert wait_for(lambda: len(heartbeat.read_text().split()) == 2)
