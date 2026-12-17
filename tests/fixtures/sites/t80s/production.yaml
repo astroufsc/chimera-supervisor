@@ -51,6 +51,8 @@ checklist:
     - condition: time
       after: sunset
       offset: -2h15m
+    - condition: time
+      before: sunrise
     - condition: flag
       instrument: dome
       locked_with_key: sunup
@@ -759,6 +761,8 @@ checklist:
     - condition: time
       after: sunset
       offset: -2h
+    - condition: time
+      before: sunrise
     - condition: dome
       slit: closed
     - condition: flag
