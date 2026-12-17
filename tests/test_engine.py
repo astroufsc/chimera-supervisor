@@ -180,6 +180,25 @@ on_scheduler_error:
     assert "program failed" in ctx.notifier.messages
 
 
+def test_safety_items_lists_the_marked_items():
+    document = """
+close:
+  safety: true
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: dome
+      do: close_slit
+procedure:
+  responses:
+    - action: notify
+      message: hi
+"""
+    engine, _ = make_engine(document)
+    assert engine.safety_items() == ["close"]
+
+
 def test_run_action_unknown_item():
     engine, _ = make_engine("x:\n  responses:\n    - action: stop_all\n")
     assert engine.run_action("nope") is False

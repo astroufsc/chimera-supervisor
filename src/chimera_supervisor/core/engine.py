@@ -95,6 +95,10 @@ class Engine:
         :meth:`manual_items` returns except those marked ``menu: false``."""
         return [item.name for item in self.items if item.in_menu]
 
+    def safety_items(self) -> list[str]:
+        """The items marked ``safety: true``."""
+        return [item.name for item in self.items if item.safety]
+
     # ------------------------------------------------------------------
 
     def run_cycle(self) -> None:
