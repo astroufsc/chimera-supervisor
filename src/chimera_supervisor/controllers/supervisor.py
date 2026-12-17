@@ -70,6 +70,9 @@ _PLURAL_FLAG_ROLES = ("weatherstations",)
 #: and hand-cleared ~10 times over earlier nights). Reset to READY at boot.
 _VOLATILE_ROLES = ("scheduler", "robobs")
 
+#: run_script keeps the whole output of each run here, next to supervisor.log
+_SCRIPT_OUTPUT_DIR = os.path.join(SYSTEM_CONFIG_DIRECTORY, "supervisor_script_output")
+
 
 class Supervisor(ChimeraObject):
     __config__ = {
@@ -363,6 +366,7 @@ class Supervisor(ChimeraObject):
             notifier=self.notifier,
             log=self.log,
             max_weather_age=datetime.timedelta(minutes=float(self["max_weather_age"])),
+            script_output_dir=_SCRIPT_OUTPUT_DIR,
             resolve=self.get_proxy,
             run_action=self.run_action,
         )

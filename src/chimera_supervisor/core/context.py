@@ -79,6 +79,10 @@ class Context:
     #: measurements older than this are considered stale
     max_weather_age: datetime.timedelta = datetime.timedelta(minutes=10)
 
+    #: directory where run_script keeps the whole output of each run in a
+    #: file of its own; None keeps only the excerpts in the log and messages
+    script_output_dir: str | None = None
+
     #: resolve an arbitrary chimera location ("/FanClass/name") to a proxy
     resolve: Callable[[str], Any] = lambda location: None
 
