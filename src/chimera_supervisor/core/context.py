@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from chimera_supervisor.core.commands import CommandLock
 from chimera_supervisor.core.exceptions import RoleUnavailableError
 from chimera_supervisor.core.flags import InstrumentOperationFlag
 from chimera_supervisor.core.snapshot import Snapshot
@@ -72,6 +73,9 @@ class Context:
 
     flags: FlagBoard | None = None
     notifier: Notifier | None = None
+    #: held by the dome, telescope and stop_all actions while they command
+    #: the instruments; the controller gives both engines the same lock
+    commands: CommandLock = field(default_factory=CommandLock)
 
     #: diagnostic log; the controller passes its own logger so action output
     #: lands in supervisor.log (never the operator notifier / Telegram).
@@ -98,7 +102,7 @@ class Context:
     #: resolve an arbitrary chimera location ("/FanClass/name") to a proxy
     resolve: Callable[[str], Any] = lambda location: None
 
-    #: run another checklist item's responses by name (used by future
+    #: queue another checklist item's responses by name (used by future
     #: call_action response; also exposed to the CLI/bot)
     run_action: Callable[[str], bool] = lambda name: False
 

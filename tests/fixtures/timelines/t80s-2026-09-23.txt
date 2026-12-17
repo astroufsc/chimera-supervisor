@@ -1,4 +1,4 @@
-# 24 h from 09-23 15:00 UT  09-23 12:00 local (UT-3), one cycle every 60 s
+# 24 h from 09-23 15:00 UT  09-23 12:00 local (UT-3), one cycle of each loop every 60 s
 # sunset                  09-23 22:40 UT  09-23 19:40 local
 # sunset_twilight_begin   09-23 23:33 UT  09-23 20:33 local
 # sunset_twilight_end     09-24 00:01 UT  09-23 21:01 local

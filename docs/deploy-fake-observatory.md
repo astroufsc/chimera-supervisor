@@ -143,7 +143,7 @@ controller:
     weatherstations: /FakeWeatherStation/fake
     checklist_dir: /home/YOU/chimera-test/checklist
     state_db: /home/YOU/chimera-test/state.db
-    freq: 0.02                    # one checklist cycle every 50 s
+    freq: 0.02                    # a main cycle every 50 s; safety items every 10 s
     # telegram_token: "..."       # optional: real operator notifications
     # telegram_broadcast_ids: "..."
     # telegram_listen_ids: "..."

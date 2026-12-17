@@ -44,17 +44,23 @@ Semantics
   (close-down lists must try everything); ``abort`` stops at the first
   failure (don't take flats if the dome didn't open).
 * An item is done only after all its responses succeed. After a failure it
-  fires again while its conditions hold, after 1, 2, 4 and then 8 cycles,
-  and at most 10 minutes later. The first failure and the success that ends
-  the streak are broadcast.
+  fires again while its conditions hold, after 1, 2, 4 and then 8 cycles
+  of its loop (a safety item counts safety cycles), and at most 10 minutes
+  later. The first failure and the success that ends the streak are
+  broadcast.
 * ``safety`` must be ``true`` or ``false``; any other value is a load
   error. An item with ``safety: true`` counts an unknown result as a pass,
   and it fires the first time that its conditions hold, also with no stored
-  status. ``chimera-supervisor validate`` gives the number of these items
-  in each file, ``chimera-supervisor items`` marks them ``[safety]``, and
-  the reload message counts them. ``docs/DESIGN.md`` has the details.
+  status. The safety items run on a loop of their own, apart from the
+  other items (see `The safety loop`_ below).
+  ``chimera-supervisor validate`` gives the number of these items in each
+  file, ``chimera-supervisor items`` marks them ``[safety]``, and the
+  reload message counts them. ``docs/DESIGN.md`` has the details.
 * Items without ``conditions`` never run automatically; trigger them with
   ``chimera-supervisor run <item>`` or Telegram ``/run <item>`` / ``/list``.
+  Both answer "started" at once, and the supervisor broadcasts
+  ``'<item>' finished.`` or ``'<item>' FAILED.`` when the responses end
+  (see `The safety loop`_ below).
 * ``menu: false`` keeps such an item runnable by name but off the ``/list``
   button menu — for recovery escape hatches and one-off tools that would
   otherwise bury the procedures an operator actually needs at night.
@@ -108,6 +114,48 @@ logged once when it starts or changes. Commands keep ``proxy_timeout``
 The ``dome``, ``telescope`` and weather conditions compare the values of
 this snapshot and call no instrument. A value that is unknown makes the
 condition unknown, with the reason of the failed read.
+
+The safety loop
+---------------
+
+The safety items run on a thread of their own, so that a slow procedure
+never delays them. Two controller keys set it:
+
+* ``safety_period`` (seconds, default 10): a safety cycle starts this
+  often, or at once when the cycle before it took longer.
+* ``safety_read_timeout`` (seconds, default 5): the bound on the reads of
+  the safety snapshot. It reads the time, the domes and the weather
+  stations, and the telescopes, schedulers or robobs when a safety item has
+  a ``telescope``, ``scheduler`` or ``robobs`` condition. The flag
+  conditions read the state store.
+
+The safety loop runs the ``dome``, ``telescope``, ``stop_all``, ``lock``
+and ``notify`` responses of a safety item. It gives the other responses
+(``send_photo``, ``run_script``, ``fan``, ``set_flag`` and the rest) to the
+main loop, which runs them after the responses of the safety loop, in
+their order. So a ``fan`` listed before the close of the slit switches
+after the close. With ``on_error: abort``, a failed response stops the
+list, and the other responses do not run.
+
+The main loop runs the other items, and it is the one worker of the
+procedures: the responses that the safety loop gives it, the items run
+with ``/run`` or ``chimera-supervisor run`` and the event hooks wait on
+its queue and run one at a time, in their order, before its next cycle.
+Nothing on the queue is dropped while the loop is busy. One controller key
+bounds each response there:
+
+* ``response_deadline`` (seconds, default 900): the main loop waits this
+  long for one response, or the response's own ``timeout`` and one more
+  minute when that is longer (``run_script``, ``ask_operator``). A
+  response that passes its deadline fails (the item retries after its
+  backoff), the failure is broadcast, and the loop goes on. The response
+  cannot be stopped: it runs on in the background, and until it ends the
+  same response fails at once instead of starting again.
+
+The two loops send one dome or telescope command at a time. A command
+waits for the one that runs at most ``proxy_timeout`` seconds. A close, a
+park or a stop of the tracking goes before the other waiting commands, and
+after that wait it runs anyway. Any other command fails after that wait.
 
 Weather data
 ------------
@@ -385,7 +433,7 @@ Event hooks
 -----------
 
 Two item names are special — if defined, their responses run when the
-matching chimera event arrives:
+matching chimera event arrives, on the queue of the main loop:
 
 * ``on_scheduler_error`` — the scheduler finished a program with an ERROR
   status.
@@ -395,3 +443,47 @@ matching chimera event arrives:
 
 The chimera events also feed broadcasts (a park, an unpark, an abnormal
 tracking stop, a program in error). They change no flag.
+
+Heartbeat
+---------
+
+Each loop of the Supervisor controller writes a heartbeat file of its own.
+The names are the key ``heartbeat_file`` with the name of the loop added:
+
+* ``<heartbeat_file>.safety``: the safety loop, after each safety cycle
+  (every ``safety_period`` seconds).
+* ``<heartbeat_file>.main``: the main loop, after each of its turns, at
+  least on each ``control()`` tick (every ``1 / freq`` seconds).
+
+After each cycle that ends without an exception, a loop rewrites its file
+with one line, the host's UTC time and the number of such cycles since the
+start::
+
+    YYYY-MM-DDTHH:MM:SSZ CYCLES
+
+While a response runs, the file of its loop has the time that the
+response started and a third field, the seconds that it may take: on the
+main loop the deadline of the response (see ``response_deadline``), and on
+the safety loop ``proxy_timeout``, the bound of a dome or telescope
+command, so that a close that takes longer than three safety periods is
+not an alarm::
+
+    YYYY-MM-DDTHH:MM:SSZ CYCLES DEADLINE
+
+The file is written to a temporary file and renamed, so a reader never sees
+half a line. A check outside chimera, for example a systemd timer, reads
+each file and alerts when its time is older than three periods of its loop,
+and the DEADLINE when the line has one: then the loop has died or hangs. A
+cycle that raises writes nothing. While the checklist is stopped
+(``chimera-supervisor stop``) the loops still run and write their files,
+but their engines skip the items.
+
+The path is a key of the controller in the chimera configuration::
+
+    - type: Supervisor
+      name: main
+      state_db: /home/chimera/state/supervisor_state.db
+      heartbeat_file: /home/chimera/state/supervisor_heartbeat
+
+Without ``heartbeat_file`` the files are ``supervisor_heartbeat.safety``
+and ``supervisor_heartbeat.main`` in the directory of ``state_db``.
