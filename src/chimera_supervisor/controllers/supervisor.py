@@ -287,9 +287,13 @@ class Supervisor(ChimeraObject):
             period=float(self["safety_period"]),
             heartbeat=f"{heartbeat}.safety",
         )
-        # while a response runs, the heartbeat of the main loop gives its
-        # deadline, so that a long response does not look like a hang
+        # while a response runs, the heartbeat of its loop gives the time
+        # that it may take, so that a long response does not look like a
+        # hang: its deadline on the main loop, and on the safety loop
+        # proxy_timeout, the bound of a command
         self.engine.response_started = self._main_loop.beat
+        self.safety_engine.response_started = self._safety_loop.beat
+        self.safety_engine.response_bound = float(self["proxy_timeout"])
 
     def _main_cycle(self):
         """One turn of the main loop: the jobs on its queue, in order, then

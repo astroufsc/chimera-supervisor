@@ -334,7 +334,7 @@ def _supervisor(
     )
     supervisor._setup_loops()
     # no loop runs, so no heartbeat file is written
-    supervisor.engine.response_started = None
+    supervisor._main_loop.heartbeat = supervisor._safety_loop.heartbeat = None
     supervisor.reload_checklist()
     return supervisor
 

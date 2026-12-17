@@ -461,9 +461,12 @@ start::
 
     YYYY-MM-DDTHH:MM:SSZ CYCLES
 
-While a response runs on the main loop, its file has the time that the
-response started and a third field, the deadline of that response in
-seconds (see ``response_deadline``)::
+While a response runs, the file of its loop has the time that the
+response started and a third field, the seconds that it may take: on the
+main loop the deadline of the response (see ``response_deadline``), and on
+the safety loop ``proxy_timeout``, the bound of a dome or telescope
+command, so that a close that takes longer than three safety periods is
+not an alarm::
 
     YYYY-MM-DDTHH:MM:SSZ CYCLES DEADLINE
 
