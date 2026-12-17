@@ -35,6 +35,7 @@ from chimera_supervisor.persistence.state import StateStore
 #: operator procedures they otherwise look like (both carry no conditions).
 ON_SCHEDULER_ERROR = checklist.ON_SCHEDULER_ERROR
 ON_OBJECT_TOO_LOW = checklist.ON_OBJECT_TOO_LOW
+ON_TRACKING_ERROR = checklist.ON_TRACKING_ERROR
 
 _ROLES = (
     "site",
@@ -557,11 +558,17 @@ class Supervisor(ChimeraObject):
             self.notifier.broadcast(f"Telescope tracking stopped: {status}")
         except Exception:
             self.log.exception("could not broadcast abnormal tracking stop")
-        if status == TelescopeStatus.OBJECT_TOO_LOW and self.engine.item(
-            ON_OBJECT_TOO_LOW
-        ):
-            # site policy hook: define an item with this name to react
-            self._run_hook(ON_OBJECT_TOO_LOW)
+        if status == TelescopeStatus.ABORTED:
+            # a stop that software asked for: drivers report stop_tracking()
+            # this way, so it comes at the end of every program
+            return
+        if status == TelescopeStatus.OBJECT_TOO_LOW:
+            hook = ON_OBJECT_TOO_LOW
+        else:
+            hook = ON_TRACKING_ERROR
+        # site policy hooks: define an item with this name to react
+        if self.engine.item(hook):
+            self._run_hook(hook)
 
     def _watch_park_complete(self):
         self.notifier.broadcast("Telescope parked.")
