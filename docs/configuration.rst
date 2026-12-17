@@ -113,7 +113,9 @@ logged once when it starts or changes. Commands keep ``proxy_timeout``
 
 The ``dome``, ``telescope`` and weather conditions compare the values of
 this snapshot and call no instrument. A value that is unknown makes the
-condition unknown, with the reason of the failed read.
+condition unknown, with the reason of the failed read. The snapshot also
+holds the time of the cycle, which the ``time``, ``sun`` and ``night``
+conditions use (see The night and the clock).
 
 The safety loop
 ---------------
@@ -202,17 +204,91 @@ Anywhere a duration is accepted: ``"90s"``, ``"30m"``, ``"2h"``,
 ``"1h30m"``, or a bare number — hours for ``offset:``/``for:``, seconds for
 ``timeout:`` (matching the units the legacy format used).
 
+The night and the clock
+-----------------------
+
+The ``time``, ``sun`` and ``night`` conditions share one model of the night.
+At its first control tick the supervisor reads from the chimera ``Site`` its
+latitude, longitude and altitude, its ``horizon`` setting and its clock
+settings, and it tries again at each tick until a read works. From then on
+it computes the sun itself, with ephem and bodies of its own, and these
+conditions make no call to the site. Until a read works they are unknown,
+and the failure is broadcast once.
+
+The night under way runs from one local mean noon to the next. Local mean
+noon is 12:00 UT minus longitude/15 hours, with the longitude in degrees,
+east positive, so neither the time zone nor summer time moves it. From one
+local noon to the next, ``sunset`` and the evening twilights are the events
+of the night that starts at the first noon, and ``sunrise`` and the morning
+twilights are the events that end that night. The middle of the night is
+half way between its sunset and its sunrise.
+
+For these conditions "now" is the time of the cycle, taken once with its
+snapshot, so they see the same instant in a cycle. It is the host clock, in
+UTC. When the ``Site`` runs a simulated clock (``time_speedup`` other than
+1, or ``time_start`` set), it is the site's ``ut()``, read over the bus.
+
+The events follow the ``Site``: sunset and sunrise for the upper limb of
+the sun on a 0 degree horizon, with ephem's standard refraction, and the
+twilights where the sun's centre crosses the ``horizon`` altitudes of the
+site, ``night`` (-18 degrees by default) and ``twilight`` (-12), at sea
+level.
+
 Conditions
 ----------
 
-``time`` — before/after a solar event or a fixed UT time::
+``time`` — before/after an event of the night under way, or a clock time::
 
     - condition: time
       after: sunset            # or before:
       offset: -2h              # optional
+    - condition: time
+      before: "08:30 UT"       # or "05:30 local"
     # references: sunset, sunset_twilight_begin, sunset_twilight_end,
     #             sunrise, sunrise_twilight_begin, sunrise_twilight_end,
-    #             "HH:MM" (UT)
+    #             "HH:MM UT", "HH:MM local"
+
+  Each reference is an event of the night under way, so before local noon
+  every reference is last night's, and from local noon tonight's:
+  ``after: sunset`` holds from sunset to the next local noon, and
+  ``after: sunrise`` from sunrise to local noon. An item for the evening
+  only needs its own bound in the same night::
+
+    - condition: time
+      after: sunset
+      offset: -1h
+    - condition: time
+      before: sunrise
+
+  A clock time names its zone, and it is the one instant with that time in
+  the 24 hours of the night under way. ``UT`` is UT. ``local`` is the
+  host's time zone, the zone that the ``Site`` reports as its local time,
+  with summer time when the zone has it; on a host that runs in UTC,
+  ``local`` is UT. A clock time without its zone, such as ``"08:30"``, is a
+  load error, and so is an hour past 23 or a minute past 59.
+
+``sun`` — the altitude of the sun in degrees::
+
+    - condition: sun
+      below: -12               # or above:; from -90 to 90
+
+  The altitude of the sun's centre with refraction, the value of the
+  ``Site``'s ``sun_altitude()``. ``sun`` holds in the evening and in the
+  morning alike: with ``night`` it tells dusk from dawn.
+
+``night`` — which half of the night under way::
+
+    - condition: night
+      half: evening            # or morning
+
+  ``evening`` holds from local noon to the middle of the night, ``morning``
+  from the middle of the night to the next local noon, so every moment is
+  in one half. A morning item at a sun altitude::
+
+    - condition: sun
+      above: -8
+    - condition: night
+      half: morning            # from the sun at -8 deg to local noon
 
 ``dome`` — slit/flap state::
 

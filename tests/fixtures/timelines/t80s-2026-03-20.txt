@@ -6,9 +6,9 @@
 # sunrise_twilight_end    03-21 09:54 UT  03-21 06:54 local
 # sunrise                 03-21 10:47 UT  03-21 07:47 local
 03-20 15:00 UT  03-20 12:00 local  sun  +50.0  LockDomeOnSunrise
-03-20 20:40 UT  03-20 17:40 local  sun  +27.8  UnlockDomeOnSunset
-03-20 20:55 UT  03-20 17:55 local  sun  +24.7  OpenDomeAtSunset
-03-20 20:56 UT  03-20 17:56 local  sun  +24.5  CoolM1
+03-20 15:00 UT  03-20 12:00 local  sun  +50.0  UnlockDomeOnSunset
+03-20 15:00 UT  03-20 12:00 local  sun  +50.0  OpenDomeAtSunset
+03-20 16:44 UT  03-20 13:44 local  sun  +59.8  CoolM1
 03-20 22:43 UT  03-20 19:43 local  sun   +1.9  SendPhotoOnSkyFlat
 03-20 22:46 UT  03-20 19:46 local  sun   +1.3  TakeSkyFlats
 03-20 23:52 UT  03-20 20:52 local  sun  -13.3  OpenDomeFlapAtNightStart
@@ -16,5 +16,7 @@
 03-21 10:06 UT  03-21 07:06 local  sun   -9.7  TakeSkyFlatsEnd
 03-21 10:54 UT  03-21 07:54 local  sun   +1.0  LockDomeOnSunrise
 03-21 10:54 UT  03-21 07:54 local  sun   +1.0  close_while_locked_dome
+03-21 10:54 UT  03-21 07:54 local  sun   +1.0  UnlockDomeOnSunset
+03-21 10:54 UT  03-21 07:54 local  sun   +1.0  OpenDomeAtSunset
 03-21 11:00 UT  03-21 08:00 local  sun   +2.2  SwitchDomeLightOnSunrise
 03-21 11:18 UT  03-21 08:18 local  sun   +5.9  MakeQueue
