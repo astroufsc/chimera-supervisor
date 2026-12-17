@@ -7,9 +7,6 @@ checklist:
     - condition: time
       after: sunrise
       offset: 30m
-    - condition: time
-      before: sunset
-      offset: -30m
     responses:
     - action: run_script
       path: /path/to/plan_robobs.sh
@@ -54,11 +51,13 @@ checklist:
     - action: robobs
       do: start
   stop_robobs_end_of_night:
-    description: Stop robobs and the queue once the morning flats are done
+    description: Stop robobs and the queue at the end of the robobs night, when the
+      sun rises to -8 deg
     conditions:
-    - condition: time
-      after: sunrise_twilight_begin
-      offset: 1h20m
+    - condition: sun
+      above: -8
+    - condition: night
+      half: morning
     - condition: time
       before: sunrise
       offset: 30m
