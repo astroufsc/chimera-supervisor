@@ -260,8 +260,8 @@ checklist:
 
 (`FakeWeatherStation` humidity is `40·cos(hour·π/12) + 60`, so it crosses
 85% around midnight UT every day — the weather close and the 30-minute
-timed reopen both fire daily. `reopen_after_humidity` also proves the
-`for:` timer survives restarts: it is persisted in `state_db`.)
+timed reopen both fire daily. A restart restarts the `for:` timer of
+`reopen_after_humidity`: after a restart it needs 30 fresh minutes again.)
 
 Validate before running — typos are hard errors by design:
 
