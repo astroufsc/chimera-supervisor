@@ -5,13 +5,10 @@
 # sunrise_twilight_begin  12-22 06:47 UT  12-22 03:47 local
 # sunrise_twilight_end    12-22 07:18 UT  12-22 04:18 local
 # sunrise                 12-22 08:15 UT  12-22 05:15 local
-12-21 15:00 UT  12-21 12:00 local  sun  +89.1  lock_dome_on_sunrise
-12-21 15:30 UT  12-21 12:30 local  sun  +83.1  park_telescope_after_flats
+12-21 15:00 UT  12-21 12:00 local  sun  +89.1  open_dome_at_sunset
 12-21 18:47 UT  12-21 15:47 local  sun  +38.2  test_lamp_on_evening
 12-21 18:53 UT  12-21 15:53 local  sun  +36.9  test_lamp_off_evening
 12-21 20:47 UT  12-21 17:47 local  sun  +11.8  disk_space_check
-12-21 20:47 UT  12-21 17:47 local  sun  +11.8  unlock_dome_on_sunset
-12-21 20:47 UT  12-21 17:47 local  sun  +11.8  open_dome_at_sunset
 12-21 20:47 UT  12-21 17:47 local  sun  +11.8  gps_time_check
 12-21 20:47 UT  12-21 17:47 local  sun  +11.8  tonight_queue_check
 12-21 23:47 UT  12-21 20:47 local  sun  -24.2  qc_pass_early
@@ -25,4 +22,3 @@
 12-22 08:31 UT  12-22 05:31 local  sun   +2.7  close_while_locked_dome
 12-22 08:31 UT  12-22 05:31 local  sun   +2.7  park_telescope_after_flats
 12-22 08:46 UT  12-22 05:46 local  sun   +5.7  qc_pass_final
-12-22 09:47 UT  12-22 06:47 local  sun  +18.8  make_queue

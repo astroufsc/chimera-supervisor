@@ -338,9 +338,9 @@ def test_failed_guard_read_fires_a_safety_close(how):
     assert ctx.flags.item_status("close_on_wind") is True
 
 
-def test_time_item_does_not_fire_again_after_one_failed_sun_read():
-    """A failed read is unknown, so the stored status stays true and the
-    next cycle sees no change."""
+def test_a_time_item_asks_the_site_for_no_sun_event():
+    """The events come from the supervisor's own sun, so a site that hangs
+    on everything but its clock changes nothing."""
     document = """
 evening:
   conditions:
@@ -353,16 +353,14 @@ evening:
     engine, ctx = make_engine(document)
     store_status(ctx, "evening", False)
     engine.run_cycle()
-    engine.run_cycle()
     assert ctx.notifier.messages == ["evening"]
 
-    ctx.site.hang("sunset")
+    for method in ("latitude_in_degs", "longitude_in_degs", "altitude_in_m"):
+        ctx.site.hang(method)
     engine.run_cycle()
     assert ctx.flags.item_status("evening") is True
-
-    ctx.site.heal("sunset")
-    engine.run_cycle()
     assert ctx.notifier.messages == ["evening"]
+    assert ctx.site.failed == []
 
 
 def test_failed_site_clock_skips_every_item():

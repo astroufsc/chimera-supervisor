@@ -113,9 +113,9 @@ checklist:
     safety: true
     conditions:
     - condition: time
-      after: 08:30
+      after: 08:30 UT
     - condition: time
-      before: '12:00'
+      before: 12:00 UT
     - condition: flag
       instrument: dome
       not_locked_with_key: sunup

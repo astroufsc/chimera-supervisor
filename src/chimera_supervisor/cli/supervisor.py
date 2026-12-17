@@ -67,6 +67,8 @@ checklist:
       - condition: time
         after: sunset
         offset: -2h
+      - condition: time
+        before: sunrise
       - condition: dome
         slit: closed
       - condition: flag
