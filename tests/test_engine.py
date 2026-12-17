@@ -218,6 +218,45 @@ procedure:
     assert engine.safety_items() == ["close"]
 
 
+def notify_item(name, safety=False):
+    return f"""
+{name}:
+  run: always
+  safety: {"true" if safety else "false"}
+  conditions:
+    - condition: time
+      after: sunset
+  responses:
+    - action: notify
+      message: {name}
+"""
+
+
+def test_a_cycle_runs_the_safety_items_first_whatever_their_file(tmp_path):
+    (tmp_path / "a_procedures.yaml").write_text(
+        notify_item("queue") + notify_item("flats")
+    )
+    (tmp_path / "b_weather.yaml").write_text(
+        notify_item("close_on_rain", safety=True) + notify_item("unlock_rain")
+    )
+    (tmp_path / "c_dawn.yaml").write_text(notify_item("close_at_dawn", safety=True))
+    ctx = make_context()
+    engine = Engine(ctx=ctx, store=ctx.flags)
+    engine.load(checklist.load_directory(tmp_path))
+
+    engine.run_cycle()
+
+    assert ctx.notifier.messages == [
+        "close_on_rain",
+        "close_at_dawn",
+        "queue",
+        "flats",
+        "unlock_rain",
+    ]
+    # the order of the items as loaded does not change
+    assert [item.name for item in engine.items][:2] == ["queue", "flats"]
+
+
 def test_run_action_unknown_item():
     engine, _ = make_engine("x:\n  responses:\n    - action: stop_all\n")
     assert engine.run_action("nope") is False
