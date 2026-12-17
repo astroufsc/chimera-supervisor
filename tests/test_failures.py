@@ -170,6 +170,21 @@ close_on_humidity:
       key: humidity
 """
 
+CLOSE_WHILE_LOCKED = """
+close_while_locked:
+  safety: true
+  run: always
+  conditions:
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: dome
+      locked_with_any: [humidity]
+  responses:
+    - action: dome
+      do: close_slit
+"""
+
 
 def store_status(ctx, name, status):
     """Give an item a stored status, as an earlier cycle would."""
@@ -210,20 +225,52 @@ def test_failed_latched_close_is_not_sent_again_by_its_item():
     assert ctx.flags.item_status("close_on_humidity") is False
 
 
-def test_failed_close_without_a_lock_is_not_sent_again():
-    """Without a lock the conditions stay true, and an ``on_change`` item
-    does not fire again while they do."""
+def test_failed_latched_close_is_sent_again_while_the_key_is_held():
+    """An item over the lock key holds while the dome is open, so it sends
+    the close again after the backoff until the dome closes."""
+    engine, ctx = make_engine(CLOSE_ON_HUMIDITY + CLOSE_WHILE_LOCKED)
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    ctx.weather_stations[0].values["humidity"] = 95.0
+    dome.fail("close_slit")
+
+    for _ in range(4):
+        engine.run_cycle()
+
+    # the close item, then close_while_locked in the same cycle and after
+    # 1 and 2 more cycles
+    assert dome.failed == ["close_slit"] * 4
+    assert dome.slit_open
+
+    dome.heal("close_slit")
+    for _ in range(4):
+        engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+    assert not dome.slit_open
+    assert ctx.flags.has_key("dome", "humidity")
+
+
+def test_failed_close_without_a_lock_is_sent_again():
+    """Without a lock the conditions stay true, and the item is not done
+    until its close succeeds: it fires again after 1, 2, 4 and 8 cycles."""
     engine, ctx = make_engine(close_on_wind(safety=True))
     dome = ctx.domes[0]
     dome.slit_open = True
     ctx.weather_stations[0].values["wind_speed"] = 20.0
     dome.hang("close_slit")
 
-    for _ in range(3):
+    for _ in range(4):
         engine.run_cycle()
 
-    assert dome.failed == ["close_slit"]
+    assert dome.failed == ["close_slit"] * 3
     assert dome.slit_open
+    assert ctx.flags.item_status("close_on_wind") is None
+
+    dome.heal("close_slit")
+    for _ in range(4):
+        engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+    assert not dome.slit_open
     assert ctx.flags.item_status("close_on_wind") is True
 
 

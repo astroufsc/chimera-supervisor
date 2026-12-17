@@ -43,6 +43,10 @@ Semantics
 * ``on_error: continue`` runs the remaining responses even if one fails
   (close-down lists must try everything); ``abort`` stops at the first
   failure (don't take flats if the dome didn't open).
+* An item is done only after all its responses succeed. After a failure it
+  fires again while its conditions hold, after 1, 2, 4 and then 8 cycles,
+  and at most 10 minutes later. The first failure and the success that ends
+  the streak are broadcast.
 * ``safety`` must be ``true`` or ``false``; any other value is a load
   error. An item with ``safety: true`` counts an unknown result as a pass,
   and it fires the first time that its conditions hold, also with no stored

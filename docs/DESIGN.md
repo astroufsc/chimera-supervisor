@@ -253,6 +253,19 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 - `on_error: continue` runs remaining responses even if one fails ("close
   everything you can"); `abort` stops at the first failure ("don't take flats
   if the dome didn't open").
+- An item is done only after its responses succeed. When a response fails
+  (it raises or reports a failure), the stored status is not written, so the
+  item fires again in a later cycle while its conditions hold. With
+  `on_error: continue` the later responses still run, and the item still
+  counts as failed.
+- Retries back off: after the first, second, third and each later failure
+  the item waits 1, 2, 4 and 8 cycles in which it would fire, and at most
+  10 minutes. The backoff is kept in memory for each item, so a restart
+  starts it again. A success clears it, and so do conditions that stop
+  holding.
+- The first failure of a streak is broadcast, and so is the success that
+  ends it. The retries between them are only logged. Actions that broadcast
+  their own errors still do so on each try.
 - `ask_operator` is a *condition* (blocks up to `timeout`, defaults to "No").
 - Instrument locking: an instrument may hold several named keys; every key
   must be released before the flag leaves `lock`. Same behavior as before,
