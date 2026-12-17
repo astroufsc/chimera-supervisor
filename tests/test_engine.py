@@ -710,3 +710,79 @@ def test_for_streak_restarts_after_a_tick_without_fresh_data():
     advance(ctx, minutes=2)
     engine.run_cycle()
     assert not ctx.flags.has_key("dome", "rain")
+
+
+def test_an_engine_can_run_only_the_safety_items_or_only_the_others():
+    engine, ctx = make_engine(notify_item("queue") + notify_item("close", safety=True))
+    engine.safety = True
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["close"]
+    engine.safety = False
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["close", "queue"]
+
+
+SAFETY_CLOSE_WITH_PHOTO = """
+close:
+  safety: true
+  on_error: {on_error}
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: run_script
+      path: /bin/true
+    - action: dome
+      do: close_slit
+    - action: send_photo
+      url: http://camera/dome.jpg
+    - action: notify
+      message: closed
+"""
+
+
+def test_a_hand_off_takes_the_responses_that_can_take_long():
+    engine, ctx = make_engine(SAFETY_CLOSE_WITH_PHOTO.format(on_error="continue"))
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(
+        (item.name, [r.kind for r in responses])
+    )
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert ctx.domes[0].calls == ["close_slit"]
+    assert ctx.notifier.messages[-1] == "closed"
+    assert ctx.notifier.photos == []
+    assert handed == [("close", ["run_script", "send_photo"])]
+
+
+def test_nothing_is_handed_off_after_an_abort():
+    engine, ctx = make_engine(SAFETY_CLOSE_WITH_PHOTO.format(on_error="abort"))
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(responses)
+    failing_close(ctx)
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert handed == []
+    assert ctx.notifier.messages[-1].startswith("[close] a response failed")
+
+
+def test_a_response_with_a_longer_timeout_of_its_own_gets_a_longer_deadline():
+    engine, _ = make_engine(
+        """
+procedure:
+  responses:
+    - action: run_script
+      path: make_queue
+      timeout: 20m
+    - action: run_script
+      path: check
+      timeout: 30s
+    - action: notify
+      message: done
+"""
+    )
+    engine.response_deadline = 900.0
+    long_script, short_script, notify = engine.item("procedure").responses
+    assert engine.deadline(long_script) == 20 * 60 + 60
+    assert engine.deadline(short_script) == 900.0
+    assert engine.deadline(notify) == 900.0

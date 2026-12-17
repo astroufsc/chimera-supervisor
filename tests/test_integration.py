@@ -72,14 +72,15 @@ checklist:
     )
 
     proxy = manager.get_proxy(f"tcp://127.0.0.1:{port}/Supervisor/main")
-    yield proxy
+    telescope = manager.get_proxy(f"tcp://127.0.0.1:{port}/FakeTelescope/tel")
+    yield proxy, telescope
 
     manager.shutdown()
     bus.shutdown()
 
 
 def test_supervisor_over_the_bus(observatory):
-    proxy = observatory
+    proxy, telescope = observatory
 
     assert proxy.items() == ["notify_when_parked", "park_it"]
     assert proxy.manual_items() == ["park_it"]
@@ -87,8 +88,14 @@ def test_supervisor_over_the_bus(observatory):
     # a role flag holds only lock keys: with none held it is ready
     assert "telescope: ready" in proxy.status_summary()
 
-    # manual procedure over RPC: parks the fake telescope, writes no flag
+    # manual procedure over RPC: queued on the main loop, it parks the fake
+    # telescope, and writes no flag
+    assert telescope.is_parked() is False
     assert proxy.run_action("park_it") is True
+    deadline = time.monotonic() + 10
+    while not telescope.is_parked() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert telescope.is_parked() is True
     assert proxy.get_flag("telescope") == "ready"
 
     # named locks over RPC

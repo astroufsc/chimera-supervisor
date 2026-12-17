@@ -23,6 +23,7 @@ src/chimera_supervisor/
 │   ├── conditions.py      # condition catalog (one class per condition, registry)
 │   ├── actions.py         # action catalog (one class per action, registry)
 │   ├── engine.py          # checklist engine: evaluate conditions, fire actions
+│   ├── loop.py            # Loop: the thread of the safety loop and of the main loop
 │   ├── checklist.py       # ChecklistItem dataclass + load/validate from YAML
 │   ├── legacy.py          # legacy (mode-number) format reader + converter
 │   ├── flags.py           # InstrumentOperationFlag & friends (stdlib enums)
@@ -161,6 +162,9 @@ site, telescope, camera, dome, scheduler, robobs, weatherstations   (locations; 
 fans:                    (was implicit in DomeAction parameters; optional list for discovery)
 checklist_dir:           NEW  directory of checklist YAMLs
 state_db:                NEW  path of runtime-state sqlite (default ~/.chimera/supervisor_state.db)
+heartbeat_file:          NEW  each loop rewrites <heartbeat_file>.safety or .main after each
+                              cycle (default: supervisor_heartbeat next to state_db;
+                              docs/configuration.rst "Heartbeat")
 telegram_token:          was telegram-token
 telegram_broadcast_ids:  was telegram-broascast-ids (typo fixed)
 telegram_listen_ids:     was telegram-listen-ids
@@ -170,8 +174,12 @@ photo_verify_ssl:        NEW  verify TLS on send_photo fetches (default True;
 freq:                    unchanged (Hz)
 max_weather_age:         was max_mins (minutes)
 weather_quantities:      NEW  station name or location -> the quantities taken from it
-proxy_timeout:           NEW  bound on each call through the command proxies (s, default 300)
+proxy_timeout:           NEW  bound on each call through the command proxies and on the wait
+                              for the command lock (s, default 300)
 read_timeout:            NEW  bound on the reads of the snapshot (s, default 10)
+safety_period:           NEW  time between two cycles of the safety loop (s, default 10)
+safety_read_timeout:     NEW  bound on the reads of the safety snapshot (s, default 5)
+response_deadline:       NEW  longest wait of the main loop for one response (s, default 900)
 ```
 
 ## Repository split
@@ -236,7 +244,8 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
   of the files: the files sorted by name, and the items in file order. So
   a procedure that takes long never delays a safety item of the same
   cycle. The commands (`/list`, `chimera-supervisor items`) still list the
-  items in file order.
+  items in file order. The controller runs the two groups on two loops
+  (see "The safety loop" below).
 - A condition gives pass, fail or unknown. A condition that raises gives
   unknown, with the exception in its message. Missing weather data makes a
   weather condition unknown (see `docs/configuration.rst`).
@@ -303,6 +312,79 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
   operator commands and the controller's bus methods write flags from
   different threads, and a write that decides from a read must not let
   another writer run in between.
+
+### The safety loop
+
+The controller runs two engines over the same items and the same state
+store, each on a thread of its own (`core/loop.py`), so that a procedure
+that takes long never delays a safety item.
+
+- The safety loop runs `Supervisor.safety_engine` (`Engine(safety=True)`)
+  every `safety_period` seconds (default 10). It evaluates only the safety
+  items. The main loop runs `Supervisor.engine` (`Engine(safety=False)`)
+  on each `control()` tick and on `wakeup`. It evaluates the other items.
+- The safety engine has a context of its own: the command proxies, the
+  flags and the notifier of the main context, and a site and reader
+  proxies of its own with `safety_read_timeout` (default 5 s). Its
+  snapshot reads the time, the domes and the weather stations, and the
+  telescopes only when a safety item has a `telescope` condition. The flag
+  conditions read the state store, not the bus.
+- The safety loop runs only the `dome`, `telescope`, `stop_all`, `lock`
+  and `notify` responses of a safety item (`SAFETY_RESPONSES` in
+  `core/engine.py`). The engine hands the other responses, such as
+  `send_photo` and `run_script`, to `Supervisor._hand_off` after them,
+  which puts them on the queue of the main loop. With
+  `on_error: abort`, a failed response stops the list and nothing is
+  handed off. Whether the item is done depends only on the responses of
+  the safety loop.
+- The main loop is the one worker of the procedures. Its queue holds, in
+  order, the responses that the safety loop hands off, the items run by
+  name (`/run`, `chimera-supervisor run`, `Supervisor.run_action`) and the
+  event hooks. On each turn it runs every job on the queue, one at a time,
+  and then its cycle. `run_action` only queues the item and returns at
+  once, True when the item exists. The main loop broadcasts
+  `'<item>' finished.` or `'<item>' FAILED.` when the responses end. No
+  job is refused because the loop is busy; it waits on the queue.
+- The main engine runs each response on a thread of its own and waits for
+  it at most `response_deadline` seconds (default 900), or the `timeout`
+  of the response and one minute when that is longer (`run_script`,
+  `ask_operator`). A response that passes its deadline fails, and the
+  failure is logged and broadcast, so the item retries with its backoff
+  and the loop goes on with the next response. Python cannot stop the
+  thread: it runs on in the background, and its end is only logged. Until
+  it ends, the same response fails at once, so a hung response never runs
+  twice. The safety engine runs its responses on the safety loop itself,
+  with no deadline.
+- One lock, `CommandLock` in `core/commands.py`, lets one dome or
+  telescope command run at a time, from either loop or a response thread
+  of the main loop. The `dome` and `telescope` actions and the tracking
+  stop of `stop_all` hold it while they command the instruments. The
+  controller makes one lock and puts it on every context as
+  `ctx.commands`, so both engines share it, also after a reload. A
+  command waits for the command that runs at most `proxy_timeout`
+  seconds, the timeout of that command's proxy. A close, a park or a stop
+  (`close_slit`, `close_flap`, `close_cover`, `park`, `stop_tracking`)
+  goes before every other waiting command, and when the command that runs
+  has not ended after that wait, it runs anyway, with a warning in the
+  log. Any other command that waits that long fails, and its item retries
+  after its backoff.
+- Each engine keeps the retries and the unknown results of its own items,
+  so each item has one backoff, on one thread.
+- The two loops write the state store from two threads. Each flag method
+  runs as one transaction, so the safety loop can lock a key while the
+  main loop releases another key of the same instrument.
+- A reload waits for the cycle of each loop to end, and then gives both
+  engines the new items and new contexts.
+- Each loop logs when it starts and when it stops. An exception that
+  escapes a cycle is logged, the first one of a series is broadcast, and
+  the loop starts again after 10 s. `stop_checklist` pauses both loops.
+- After each cycle that ends without an exception, a loop rewrites its
+  heartbeat file, `<heartbeat_file>.safety` or `<heartbeat_file>.main`
+  (`Loop.beat`), so that a check outside chimera finds a loop that died
+  or hangs. Before each response with a deadline, the main engine calls
+  `response_started`, and the main loop writes the deadline into its line,
+  so that the check allows for a long response and still sees one that
+  runs past its deadline.
 
 ### The snapshot
 
