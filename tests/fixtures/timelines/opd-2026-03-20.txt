@@ -5,17 +5,9 @@
 # sunrise_twilight_begin  03-21 07:50 UT  03-21 04:50 local
 # sunrise_twilight_end    03-21 08:16 UT  03-21 05:16 local
 # sunrise                 03-21 09:06 UT  03-21 06:06 local
-03-20 15:00 UT  03-20 12:00 local  sun  +67.3  lock_dome_on_sunrise
-03-20 15:00 UT  03-20 12:00 local  sun  +67.3  opop_refresh
-03-20 15:00 UT  03-20 12:00 local  sun  +67.3  make_queue
-03-20 15:00 UT  03-20 12:00 local  sun  +67.3  ssa_refresh
-03-20 15:00 UT  03-20 12:00 local  sun  +67.3  weather_station_ok
-03-20 15:00 UT  03-20 12:00 local  sun  +67.3  aag_station_ok
-03-20 15:30 UT  03-20 12:30 local  sun  +66.9  park_telescope_after_flats
 03-20 18:14 UT  03-20 15:14 local  sun  +39.8  test_lamp_on_evening
 03-20 18:20 UT  03-20 15:20 local  sun  +38.5  test_lamp_off_evening
 03-20 20:14 UT  03-20 17:14 local  sun  +12.9  disk_space_check
-03-20 20:14 UT  03-20 17:14 local  sun  +12.9  unlock_dome_on_sunset
 03-20 20:14 UT  03-20 17:14 local  sun  +12.9  open_dome_at_sunset
 03-20 20:14 UT  03-20 17:14 local  sun  +12.9  gps_time_check
 03-20 20:14 UT  03-20 17:14 local  sun  +12.9  tonight_queue_check

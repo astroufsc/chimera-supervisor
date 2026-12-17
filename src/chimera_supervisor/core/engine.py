@@ -63,6 +63,8 @@ class Engine:
         self.items: list[ChecklistItem] = []
         self.must_stop = threading.Event()
         self._alerted: set[str] = set()
+        #: item name -> reason of its unknown result, as last logged
+        self._unknown: dict[str, str] = {}
 
     # ------------------------------------------------------------------
 
@@ -116,13 +118,15 @@ class Engine:
             except Exception:
                 self.log.exception("error evaluating item %r", item.name)
 
-    def evaluate_item(self, item: ChecklistItem) -> bool:
+    def evaluate_item(self, item: ChecklistItem) -> bool | None:
         """Evaluate one item's conditions and, when they pass and the item's
         run policy says so, fire its responses.  Returns the aggregate
-        condition status."""
+        condition status: False when a condition fails, otherwise None
+        (unknown) when a condition is unknown, otherwise True."""
         now = self.ctx.utcnow()
-        status = True
+        status: bool | None = True
         messages = []
+        unknown = []
 
         for index, condition in enumerate(item.conditions):
             if self.must_stop.is_set():
@@ -133,17 +137,19 @@ class Engine:
                     self.ctx, _StoreMemory(self.store, item.name, index)
                 )
             except RoleUnavailableError as e:
-                # never quiet: an unresolved role turns every guard over it
-                # into a False, which DISABLES close-down items instead of
-                # firing them. Say so on the operator channel, not just here.
-                self.log.error("[%s] %s: %s", item.name, condition.kind, e)
+                # never quiet: an unresolved role makes every condition over
+                # it unknown, so the normal items over it stop firing. Say so
+                # on the operator channel, not just in the log.
                 self._alert(f"[{item.name}] {condition.kind}: {e}")
-                result = Result(False, str(e))
+                result = Result(None, str(e))
             except Exception as e:
-                self.log.exception(
-                    "condition %s of %r failed", condition.kind, item.name
+                self.log.debug(
+                    "condition %s of %r failed",
+                    condition.kind,
+                    item.name,
+                    exc_info=True,
                 )
-                result = Result(False, f"condition error: {e!r}")
+                result = Result(None, f"condition error: {e!r}")
             self._notify(self.observer.check_complete, item, condition, result)
             self.log.debug(
                 "[%s] %s: %s — %s",
@@ -153,7 +159,12 @@ class Engine:
                 result.message,
             )
             messages.append(result.message)
-            if not result.passed:
+            if result.passed is None:
+                # unknown does not stop the item: a later failure still
+                # decides it
+                status = None
+                unknown.append(f"{condition.kind}: {result.message}")
+            elif not result.passed:
                 status = False
                 # short-circuit the VERDICT, but never the timers: everything
                 # after this point is skipped, so give each skipped condition
@@ -164,21 +175,35 @@ class Engine:
                     later.reset(_StoreMemory(self.store, item.name, skipped))
                 break
 
-        previous = self.store.item_status(item.name)
-        should_run = status and (item.run == "always" or previous is not True)
-        changed = previous is None or previous != status
+        self._log_unknown(item, status, unknown)
+        if status is None and not item.safety:
+            # a normal item keeps its stored status, so an error neither
+            # fires it nor arms it again
+            return None
 
-        if changed:
-            self._notify(self.observer.item_status_changed, item, status)
+        # a safety item counts an unknown result as a pass
+        passed = status is not False
+        previous = self.store.item_status(item.name)
+        if item.run == "always":
+            should_run = passed
+        elif previous is None:
+            # first sight: a normal item records its status without firing
+            should_run = passed and item.safety
+        else:
+            should_run = passed and not previous
+
+        if previous != passed:
+            self._notify(self.observer.item_status_changed, item, passed)
         if should_run:
             self.log.info(
-                "[%s] conditions passed (%s); running %d response(s)",
+                "[%s] conditions %s (%s); running %d response(s)",
                 item.name,
+                "passed" if status else "unknown in a safety item",
                 "; ".join(messages),
                 len(item.responses),
             )
             self.run_responses(item)
-        self.store.update_item(item.name, status, changed=should_run, now=now)
+        self.store.update_item(item.name, passed, changed=should_run, now=now)
         return status
 
     def run_responses(self, item: ChecklistItem) -> bool:
@@ -242,6 +267,26 @@ class Engine:
             notifier.broadcast(message)
         except Exception:
             self.log.exception("could not broadcast engine alert")
+
+    def _log_unknown(
+        self, item: ChecklistItem, status: bool | None, reasons: list[str]
+    ) -> None:
+        """Log an unknown result when it starts or its reason changes, and
+        once when the item's result is known again, not on every cycle."""
+        if status is None:
+            reason = "; ".join(reasons)
+            if self._unknown.get(item.name) != reason:
+                self._unknown[item.name] = reason
+                self.log.warning(
+                    "[%s] result unknown (%s); %s",
+                    item.name,
+                    reason,
+                    "a safety item counts it as a pass"
+                    if item.safety
+                    else "keeping the stored status",
+                )
+        elif self._unknown.pop(item.name, None) is not None:
+            self.log.info("[%s] result known again", item.name)
 
     @staticmethod
     def _notify(callback, *args) -> None:
