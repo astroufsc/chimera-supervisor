@@ -77,6 +77,7 @@ checklist:
       do: start
   lock_dome_on_sunrise:
     description: Close and lock the dome at sunrise, then take morning flats
+    safety: true
     conditions:
     - condition: time
       before: sunset
@@ -111,6 +112,7 @@ checklist:
       do: start
   lock_dome_at_hard_cutoff:
     description: Hard cut-off - stop the night, close and lock the dome at 05:30 local
+    safety: true
     conditions:
     - condition: time
       after: 08:30
@@ -158,3 +160,35 @@ checklist:
       azimuth: 106
     - action: telescope
       do: park
+  close_while_locked_dome:
+    description: Dome open while a dome lock key needs it closed -> close it
+    run: always
+    safety: true
+    conditions:
+    - condition: flag
+      instrument: dome
+      locked_with_any:
+      - sunup
+      - operator
+      - weather_stale
+      - humidity
+      - wind
+    - condition: dome
+      slit: open
+    responses:
+    - action: dome
+      do: close_slit
+  close_while_locked_site:
+    description: Dome open while a site lock key needs it closed -> close it
+    run: always
+    safety: true
+    conditions:
+    - condition: flag
+      instrument: site
+      locked_with_any:
+      - rain
+    - condition: dome
+      slit: open
+    responses:
+    - action: dome
+      do: close_slit

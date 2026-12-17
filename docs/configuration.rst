@@ -85,6 +85,38 @@ Semantics
   them when the bot runs again: send such a command again if it is still
   needed.
 
+Safety items
+------------
+
+Mark ``safety: true`` on the items that close or lock for safety: the
+weather closes and locks, the close on stale weather data, and the closes
+at sunrise and at a cut-off time. Without the mark such an item does not
+fire when its conditions already hold at the first start, and an error in
+one of its conditions keeps it from firing.
+
+A close item that locks a key stops holding once the key is held, so it
+does not try a failed close again. One more item closes a dome that is
+open while a key that requires a closed dome is held, and it tries again
+after each failure::
+
+    close_while_locked_dome:
+      run: always
+      safety: true
+      conditions:
+        - condition: flag
+          instrument: dome
+          locked_with_any: [sunup, operator, humidity, wind]
+        - condition: dome
+          slit: open
+      responses:
+        - action: dome
+          do: close_slit
+
+``locked_with_any`` reads the keys of one instrument, so keys that another
+instrument holds (for example ``rain`` on ``site``) need an item of their
+own. Leave out the keys under which the dome stays open on purpose, such as
+a key for manual observing.
+
 Durations
 ---------
 

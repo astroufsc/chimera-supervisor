@@ -5,9 +5,12 @@
 # sunrise_twilight_begin  09-24 07:34 UT  09-24 04:34 local
 # sunrise_twilight_end    09-24 08:00 UT  09-24 05:00 local
 # sunrise                 09-24 08:49 UT  09-24 05:49 local
+09-23 15:00 UT  09-23 12:00 local  sun  +67.7  lock_dome_on_sunrise
+09-23 15:30 UT  09-23 12:30 local  sun  +66.1  park_telescope_after_flats
 09-23 17:59 UT  09-23 14:59 local  sun  +40.0  test_lamp_on_evening
 09-23 18:05 UT  09-23 15:05 local  sun  +38.7  test_lamp_off_evening
 09-23 19:59 UT  09-23 16:59 local  sun  +13.0  disk_space_check
+09-23 19:59 UT  09-23 16:59 local  sun  +13.0  unlock_dome_on_sunset
 09-23 19:59 UT  09-23 16:59 local  sun  +13.0  open_dome_at_sunset
 09-23 19:59 UT  09-23 16:59 local  sun  +13.0  gps_time_check
 09-23 19:59 UT  09-23 16:59 local  sun  +13.0  tonight_queue_check

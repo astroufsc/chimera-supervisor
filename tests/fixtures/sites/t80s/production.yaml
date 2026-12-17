@@ -205,6 +205,7 @@ checklist:
   DailightCloseOnHumidity:
     description: manager_checklist.db list id 144
     active: false
+    safety: true
     conditions:
     - condition: humidity
       above: 85.0
@@ -216,6 +217,7 @@ checklist:
       key: humidity
   DailightCloseOnDew:
     description: manager_checklist.db list id 156
+    safety: true
     conditions:
     - condition: flag
       instrument: dome
@@ -230,6 +232,7 @@ checklist:
       key: dew
   DailightOnWind:
     description: manager_checklist.db list id 158
+    safety: true
     conditions:
     - condition: flag
       instrument: dome
@@ -244,6 +247,7 @@ checklist:
       key: wind
   CloseOnDew:
     description: manager_checklist.db list id 160
+    safety: true
     conditions:
     - condition: dome
       slit: open
@@ -269,6 +273,7 @@ checklist:
       key: dew
   CloseOnWind:
     description: manager_checklist.db list id 161
+    safety: true
     conditions:
     - condition: wind_speed
       above: 16.0
@@ -297,6 +302,7 @@ checklist:
       key: wind
   CloseOnHumidity:
     description: manager_checklist.db list id 163
+    safety: true
     conditions:
     - condition: humidity
       above: 85.0
@@ -323,6 +329,7 @@ checklist:
       key: humidity
   CloseOnDew_2:
     description: manager_checklist.db list id 164
+    safety: true
     conditions:
     - condition: dew_gap
       below: 4.0
@@ -349,6 +356,7 @@ checklist:
       key: dew
   CloseOnWind_2:
     description: manager_checklist.db list id 165
+    safety: true
     conditions:
     - condition: wind_speed
       above: 16.0
@@ -440,6 +448,7 @@ checklist:
       flag: ready
   CloseOnWind_3:
     description: manager_checklist.db list id 180
+    safety: true
     conditions:
     - condition: wind_speed
       above: 16.0
@@ -468,6 +477,7 @@ checklist:
       key: wind
   DailightOnWind_2:
     description: manager_checklist.db list id 181
+    safety: true
     conditions:
     - condition: flag
       instrument: dome
@@ -676,6 +686,7 @@ checklist:
       flag: close
   LockDomeOnSunrise:
     description: manager_checklist.db list id 197
+    safety: true
     conditions:
     - condition: time
       after: sunrise
@@ -936,6 +947,7 @@ checklist:
   DailightTransparencyLock:
     description: manager_checklist.db list id 209
     active: false
+    safety: true
     conditions:
     - condition: transparency
       below: 35.0
@@ -978,3 +990,35 @@ checklist:
       key: transparency
     - action: send_photo
       url: /path/to/AllSkyCurrentImage.JPG
+  close_while_locked_dome:
+    description: Dome open while a dome lock key needs it closed -> close it
+    run: always
+    safety: true
+    conditions:
+    - condition: flag
+      instrument: dome
+      locked_with_any:
+      - sunup
+      - operator
+      - humidity
+      - dew
+      - wind
+    - condition: dome
+      slit: open
+    responses:
+    - action: dome
+      do: close_slit
+  close_while_locked_site:
+    description: Dome open while a site lock key needs it closed -> close it
+    run: always
+    safety: true
+    conditions:
+    - condition: flag
+      instrument: site
+      locked_with_any:
+      - transparency
+    - condition: dome
+      slit: open
+    responses:
+    - action: dome
+      do: close_slit

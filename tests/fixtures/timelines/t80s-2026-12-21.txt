@@ -5,6 +5,8 @@
 # sunrise_twilight_begin  12-22 08:00 UT  12-22 05:00 local
 # sunrise_twilight_end    12-22 08:36 UT  12-22 05:36 local
 # sunrise                 12-22 09:38 UT  12-22 06:38 local
+12-21 15:00 UT  12-21 12:00 local  sun  +66.5  LockDomeOnSunrise
+12-21 21:30 UT  12-21 18:30 local  sun  +26.3  UnlockDomeOnSunset
 12-21 21:45 UT  12-21 18:45 local  sun  +23.2  OpenDomeAtSunset
 12-21 21:46 UT  12-21 18:46 local  sun  +23.0  CoolM1
 12-21 23:33 UT  12-21 20:33 local  sun   +1.7  SendPhotoOnSkyFlat
