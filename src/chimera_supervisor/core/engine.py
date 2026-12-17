@@ -100,6 +100,10 @@ class Engine:
         self._set_items(items)
         self.manual_only = False
         self.store.prune_items([item.name for item in self.items])
+        # A `for:` streak counts only time that this engine saw hold. The
+        # stored start times also follow the condition index, which a reload
+        # can shift. So every streak starts again at a load.
+        self.store.clear_streaks()
         self.log.info(
             "checklist loaded: %d item(s) (%d automatic)",
             len(self.items),
@@ -111,8 +115,8 @@ class Engine:
 
         :meth:`run_cycle` runs no item, so that an automatic item never runs
         without the items of a file that failed to load.  The store keeps the
-        status and the timers of every item, also of the items that are not
-        here, so that :meth:`load` finds them when it brings those items back.
+        status of every item, also of the items that are not here, so that
+        :meth:`load` finds it when it brings those items back.
         """
         self._set_items(items)
         self.manual_only = True

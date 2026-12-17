@@ -471,10 +471,10 @@ def test_failed_rain_read_counts_as_no_sensor(how):
     assert evaluate({"condition": "rain", "state": "dry"}, ctx).passed
 
 
-def test_dry_streak_counts_a_stale_gap_as_dry():
-    """With no fresh data a ``for:`` condition is false but keeps its start
-    time, so the first dry reading after a gap as long as the streak
-    passes at once."""
+def test_dry_streak_restarts_after_a_stale_gap():
+    """With no fresh data a ``for:`` condition is false and forgets its
+    start time, so the streak starts again at the first dry reading after
+    the gap."""
     ctx = make_context()
     memory = TransientMemory()
     cfg = {"condition": "rain", "state": "dry", "for": "30m"}
@@ -482,13 +482,14 @@ def test_dry_streak_counts_a_stale_gap_as_dry():
 
     station.values["raining"] = True
     assert not evaluate(cfg, ctx, memory).passed
-    started = memory.get()
 
     advance(ctx, minutes=31)
     station.stale = True
     assert not evaluate(cfg, ctx, memory).passed
-    assert memory.get() == started
+    assert memory.get() is None
 
     station.stale = False
     station.values["raining"] = False
+    assert not evaluate(cfg, ctx, memory).passed
+    advance(ctx, minutes=30)
     assert evaluate(cfg, ctx, memory).passed
