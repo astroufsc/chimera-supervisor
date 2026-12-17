@@ -1,0 +1,51 @@
+# Sanitized copy of checklist/night_progress.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  night_progress_early:
+    description: Send the night's progress plot (2 h in)
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset_twilight_end
+      offset: 2h
+    - condition: time
+      before: sunrise_twilight_begin
+    responses:
+    - action: run_script
+      path: /path/to/plot_night_progress.sh
+      timeout: 5m
+    - action: send_photo
+      url: file:///path/to/obsplan_progress.png
+      message: LNA 40 cm - night in progress (2 h in)
+  night_progress_mid:
+    description: Send the night's progress plot (5 h in)
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset_twilight_end
+      offset: 5h
+    - condition: time
+      before: sunrise_twilight_begin
+    responses:
+    - action: run_script
+      path: /path/to/plot_night_progress.sh
+      timeout: 5m
+    - action: send_photo
+      url: file:///path/to/obsplan_progress.png
+      message: LNA 40 cm - night in progress (5 h in)
+  night_progress_late:
+    description: Send the night's progress plot (8 h in)
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset_twilight_end
+      offset: 8h
+    - condition: time
+      before: sunrise_twilight_begin
+    responses:
+    - action: run_script
+      path: /path/to/plot_night_progress.sh
+      timeout: 5m
+    - action: send_photo
+      url: file:///path/to/obsplan_progress.png
+      message: LNA 40 cm - night in progress (8 h in)

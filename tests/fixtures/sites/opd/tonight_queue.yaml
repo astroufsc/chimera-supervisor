@@ -1,0 +1,14 @@
+# Sanitized copy of checklist/tonight_queue.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  tonight_queue_check:
+    description: alarm if tonight's robobs queue is missing or is yesterday's
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -1h
+    responses:
+    - action: run_script
+      path: /path/to/check-tonight-queue.sh
+      timeout: 60s
+      quiet: true

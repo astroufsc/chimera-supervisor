@@ -1,0 +1,14 @@
+# Sanitized copy of checklist/time_sync.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  gps_time_check:
+    description: verify the system clock is still on the PROJECTS reference
+    conditions:
+    - condition: time
+      after: sunset
+      offset: -1h
+    responses:
+    - action: run_script
+      path: /path/to/check-gps-time.sh
+      timeout: 30s
+      quiet: true

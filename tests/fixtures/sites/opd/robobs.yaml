@@ -1,0 +1,28 @@
+# Sanitized copy of checklist/robobs.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  SendTonightPlan:
+    description: Send tonight's observing plan over Telegram (no replan).
+    menu: false
+    responses:
+    - action: send_photo
+      url: file:///path/to/obsplan_tonight.png
+      message: LNA 40 cm - tonight observations plan
+  SchedulerStop:
+    description: Stop the chimera scheduler (also clears a stale operating flag).
+    menu: false
+    responses:
+    - action: scheduler
+      do: stop
+  RobobsStart:
+    description: Switch robobs on and wake it (clears stale scheduler queue).
+    menu: false
+    responses:
+    - action: robobs
+      do: start
+  RobobsStop:
+    description: Switch robobs off.
+    menu: false
+    responses:
+    - action: robobs
+      do: stop

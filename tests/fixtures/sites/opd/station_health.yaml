@@ -1,0 +1,89 @@
+# Sanitized copy of checklist/station_health.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  weather_station_ok:
+    description: OPD station data fresh but flag not ready -> mark it ready
+    conditions:
+    - condition: weather_station
+      station: 0
+      state: ok
+    - condition: flag
+      instrument: weatherstations_01
+      is_not: ready
+    responses:
+    - action: set_flag
+      instrument: weatherstations_01
+      flag: ready
+  weather_station_stale:
+    description: OPD station data stale -> stop observing, close and lock
+    conditions:
+    - condition: weather_station
+      station: 0
+      state: stale
+    - condition: flag
+      instrument: weatherstations_01
+      is_not: close
+    responses:
+    - action: set_flag
+      instrument: weatherstations_01
+      flag: close
+    - action: notify
+      message: LNA 40 cm - OPD weather station data is stale! Closing until data returns.
+    - action: stop_all
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: weather_stale
+    - action: run_script
+      path: /path/to/grab_domecam.sh
+      timeout: 60s
+    - action: send_photo
+      url: /path/to/domecam.jpg
+  weather_data_recovered:
+    description: OPD station back -> release the weather_stale lock
+    conditions:
+    - condition: weather_station
+      station: 0
+      state: ok
+    - condition: flag
+      instrument: dome
+      locked_with_key: weather_stale
+    responses:
+    - action: unlock
+      instrument: dome
+      key: weather_stale
+    - action: set_flag
+      instrument: dome
+      flag: ready
+    - action: notify
+      message: LNA 40 cm - OPD weather station is back; dome unlocked.
+  aag_station_ok:
+    description: AAG data fresh but flag not ready -> mark it ready
+    conditions:
+    - condition: weather_station
+      station: 1
+      state: ok
+    - condition: flag
+      instrument: weatherstations_02
+      is_not: ready
+    responses:
+    - action: set_flag
+      instrument: weatherstations_02
+      flag: ready
+  aag_station_stale:
+    description: AAG data stale but flag not close -> mark it close
+    conditions:
+    - condition: weather_station
+      station: 1
+      state: stale
+    - condition: flag
+      instrument: weatherstations_02
+      is_not: close
+    responses:
+    - action: set_flag
+      instrument: weatherstations_02
+      flag: close
+    - action: notify
+      message: LNA 40 cm - AAG cloud watcher data is stale! Transparency watchdogs
+        are running fail-safe (site will lock).
