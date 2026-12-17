@@ -54,6 +54,7 @@ def test_round_trip_dump_and_parse():
         assert old.conditions == new.conditions
         assert old.responses == new.responses
         assert (old.active, old.run, old.on_error) == (new.active, new.run, new.on_error)
+        assert old.safety == new.safety
 
 
 def test_legacy_document_is_rejected_with_hint():
@@ -71,6 +72,36 @@ def test_unknown_item_key_rejected():
     with pytest.raises(ConfigError, match="unknown key"):
         checklist.parse_document(
             {"x": {"responses": [{"action": "stop_all"}], "eager": True}}, "test"
+        )
+
+
+def test_safety_key_is_parsed():
+    items = checklist.parse_document(
+        {
+            "close": {"safety": True, "responses": [{"action": "stop_all"}]},
+            "other": {"responses": [{"action": "stop_all"}]},
+        },
+        "test",
+    )
+    assert [item.safety for item in items] == [True, False]
+
+
+def test_safety_key_round_trips():
+    items = checklist.parse_document(
+        {"close": {"safety": True, "responses": [{"action": "stop_all"}]}}, "test"
+    )
+    assert items[0].to_config()["safety"] is True
+    reparsed = checklist.parse_document(
+        yaml.safe_load(checklist.dump_items(items)), "test"
+    )
+    assert reparsed[0].safety is True
+
+
+@pytest.mark.parametrize("value", [1, "maybe", None])
+def test_safety_key_must_be_a_boolean(value):
+    with pytest.raises(ConfigError, match="safety: expected a boolean"):
+        checklist.parse_document(
+            {"x": {"safety": value, "responses": [{"action": "stop_all"}]}}, "test"
         )
 
 

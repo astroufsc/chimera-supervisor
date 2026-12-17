@@ -83,6 +83,7 @@ def test_supervisor_over_the_bus(observatory):
 
     assert proxy.items() == ["notify_when_parked", "park_it"]
     assert proxy.manual_items() == ["park_it"]
+    assert proxy.safety_items() == []
     assert "telescope: unset" in proxy.status_summary()
 
     # manual procedure over RPC: parks the fake telescope, flag goes close
