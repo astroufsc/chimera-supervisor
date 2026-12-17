@@ -120,6 +120,8 @@ def observatory(tmp_path):
             response_deadline=5.0,
         )
         supervisor._setup_loops()
+        # what the first control() tick does
+        assert supervisor._read_site()
         supervisor.reload_checklist()
         supervisor._safety_loop.restart_delay = 0.01
         if loops:
