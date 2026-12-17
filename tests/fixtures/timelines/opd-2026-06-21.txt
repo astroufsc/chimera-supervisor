@@ -20,6 +20,7 @@
 06-22 02:49 UT  06-21 23:49 local  sun  -86.4  night_progress_mid
 06-22 05:49 UT  06-22 02:49 local  sun  -52.2  night_progress_late
 06-22 08:31 UT  06-22 05:31 local  sun  -16.0  lock_dome_at_hard_cutoff
+06-22 08:31 UT  06-22 05:31 local  sun  -16.0  close_while_locked_dome
 06-22 09:12 UT  06-22 06:12 local  sun   -7.1  opop_refresh
 06-22 09:12 UT  06-22 06:12 local  sun   -7.1  ssa_refresh
 06-22 09:36 UT  06-22 06:36 local  sun   -1.1  park_telescope_after_flats

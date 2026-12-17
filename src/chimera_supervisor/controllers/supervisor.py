@@ -22,7 +22,7 @@ from chimera.core.constants import SYSTEM_CONFIG_DIRECTORY
 from chimera.core.event import event
 from chimera.interfaces.telescope import TelescopeStatus
 
-from chimera_supervisor.core import checklist
+from chimera_supervisor.core import checklist, snapshot, weather
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.engine import Engine, Observer
 from chimera_supervisor.core.exceptions import ConfigError
@@ -93,9 +93,16 @@ class Supervisor(ChimeraObject):
         "photo_verify_ssl": True,
         "freq": 0.01,  # checklist frequency (Hz)
         "max_weather_age": 10.0,  # minutes before weather data is stale
+        # the quantities that the weather conditions take from a station:
+        # station name or location -> list of quantities; a station that is
+        # not listed gives every quantity
+        "weather_quantities": {},
         # bound on every proxied instrument call (seconds): a hung
         # instrument fails the action instead of freezing the engine
         "proxy_timeout": 300.0,
+        # bound on each read of the snapshot taken at the start of every
+        # cycle (seconds); the reads have their own proxies
+        "read_timeout": 10.0,
     }
 
     def __init__(self):
@@ -323,14 +330,16 @@ class Supervisor(ChimeraObject):
                     continue
                 self.store.set_flag(name, Flag.READY)
 
-    def _proxies(self, role: str) -> list:
+    def _proxies(self, role: str, timeout: float | None = None) -> list:
+        """New proxies for the locations of ``role``, each with ``timeout``
+        (default ``proxy_timeout``)."""
+        if timeout is None:
+            timeout = float(self["proxy_timeout"])
         proxies = []
         for location in self._locations.get(role, []):
             try:
                 proxy = self.get_proxy(location)
-                # older cores have no per-proxy timeout: degrade to unbounded
-                if hasattr(proxy, "__timeout__"):
-                    proxy.__timeout__ = float(self["proxy_timeout"])
+                proxy.__timeout__ = timeout
                 proxies.append(proxy)
             except Exception:
                 # ERROR, not WARNING: a configured role that resolves to
@@ -350,7 +359,43 @@ class Supervisor(ChimeraObject):
                 missing.append(role)
         return missing
 
+    def _weather_quantities(self) -> dict[int, frozenset[str]]:
+        """``weather_quantities`` by the index of each station in
+        ``weatherstations``.  Raises ``ConfigError`` for a station that is
+        not configured or a quantity that is not known."""
+        locations = self._locations.get("weatherstations", [])
+        names = [location.rstrip("/").rsplit("/", 1)[-1] for location in locations]
+        out = {}
+        for station, quantities in (self["weather_quantities"] or {}).items():
+            station = str(station)
+            if station in locations:
+                index = locations.index(station)
+            elif names.count(station) == 1:
+                index = names.index(station)
+            else:
+                raise ConfigError(
+                    f"weather_quantities: {station!r} names no single station "
+                    f"of weatherstations {locations}"
+                )
+            if not isinstance(quantities, list | tuple) or not set(quantities) <= set(
+                weather.QUANTITIES
+            ):
+                raise ConfigError(
+                    f"weather_quantities: {station}: expected a list of "
+                    f"{', '.join(weather.QUANTITIES)}, got {quantities!r}"
+                )
+            if index in out:
+                raise ConfigError(f"weather_quantities: {station!r} is listed twice")
+            out[index] = frozenset(quantities)
+        return out
+
     def _build_context(self) -> Context:
+        read_timeout = float(self["read_timeout"])
+        readers = {
+            attribute: self._proxies(role, read_timeout)
+            for role, attribute in _ROLE_CONTEXT_ATTR.items()
+            if attribute in snapshot.ROLES
+        }
         return Context(
             site=(self._proxies("site") or [None])[0],
             telescopes=self._proxies("telescope"),
@@ -362,7 +407,10 @@ class Supervisor(ChimeraObject):
             flags=self.store,
             notifier=self.notifier,
             log=self.log,
+            readers=readers,
+            read_timeout=read_timeout,
             max_weather_age=datetime.timedelta(minutes=float(self["max_weather_age"])),
+            weather_quantities=self._weather_quantities(),
             resolve=self.get_proxy,
             run_action=self.run_action,
         )
