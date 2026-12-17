@@ -1,0 +1,25 @@
+# 24 h from 09-23 15:00 UT  09-23 12:00 local (UT-3), one cycle every 60 s
+# sunset                  09-23 22:40 UT  09-23 19:40 local
+# sunset_twilight_begin   09-23 23:33 UT  09-23 20:33 local
+# sunset_twilight_end     09-24 00:01 UT  09-23 21:01 local
+# sunrise_twilight_begin  09-24 09:08 UT  09-24 06:08 local
+# sunrise_twilight_end    09-24 09:37 UT  09-24 06:37 local
+# sunrise                 09-24 10:29 UT  09-24 07:29 local
+09-23 15:00 UT  09-23 12:00 local  sun  +52.4  CheckWS02_OK
+09-23 15:00 UT  09-23 12:00 local  sun  +52.4  SwitchDomeLightOnSunrise
+09-23 15:00 UT  09-23 12:00 local  sun  +52.4  MakeQueue
+09-23 15:00 UT  09-23 12:00 local  sun  +52.4  CheckWS01_OK
+09-23 15:00 UT  09-23 12:00 local  sun  +52.4  CheckWS03_OK
+09-23 15:00 UT  09-23 12:00 local  sun  +52.4  CheckTelescopeParked
+09-23 15:00 UT  09-23 12:00 local  sun  +52.4  LockDomeOnSunrise
+09-23 20:26 UT  09-23 17:26 local  sun  +27.8  UnlockDomeOnSunset
+09-23 20:41 UT  09-23 17:41 local  sun  +24.7  OpenDomeAtSunset
+09-23 20:42 UT  09-23 17:42 local  sun  +24.5  CoolM1
+09-23 22:29 UT  09-23 19:29 local  sun   +1.9  SendPhotoOnSkyFlat
+09-23 22:32 UT  09-23 19:32 local  sun   +1.3  TakeSkyFlats
+09-23 23:38 UT  09-23 20:38 local  sun  -13.3  OpenDomeFlapAtNightStart
+09-24 09:06 UT  09-24 06:06 local  sun  -18.9  StopRobObsEnd
+09-24 09:48 UT  09-24 06:48 local  sun   -9.9  TakeSkyFlatsEnd
+09-24 10:36 UT  09-24 07:36 local  sun   +0.9  LockDomeOnSunrise
+09-24 10:42 UT  09-24 07:42 local  sun   +2.0  SwitchDomeLightOnSunrise
+09-24 11:00 UT  09-24 08:00 local  sun   +5.8  MakeQueue

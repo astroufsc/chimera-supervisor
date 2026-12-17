@@ -1,0 +1,14 @@
+# Sanitized copy of checklist/ssa_refresh.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  ssa_refresh:
+    description: refresh the SSA satellite inputs from Space-Track (tonight only)
+    conditions:
+    - condition: time
+      after: sunrise
+      offset: -30m
+    responses:
+    - action: run_script
+      path: /path/to/ssa_refresh.sh
+      timeout: 10m
+      quiet: true

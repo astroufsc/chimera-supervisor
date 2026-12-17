@@ -1,0 +1,57 @@
+# Sanitized copy of checklist/qc.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  qc_pass_early:
+    description: QC pass and report publish, early in the night
+    conditions:
+    - condition: time
+      after: sunset
+      offset: +2h
+    - condition: time
+      before: sunset
+      offset: +2h20m
+    responses:
+    - action: run_script
+      path: /path/to/qc_night.sh
+      background: true
+      timeout: 45m
+  qc_pass_middle:
+    description: QC pass and report publish, mid-night
+    conditions:
+    - condition: time
+      after: sunset
+      offset: +5h
+    - condition: time
+      before: sunset
+      offset: +5h20m
+    responses:
+    - action: run_script
+      path: /path/to/qc_night.sh
+      background: true
+      timeout: 45m
+  qc_pass_final:
+    description: Final QC pass and report publish, after the night closes
+    conditions:
+    - condition: time
+      after: sunrise
+      offset: +30m
+    - condition: time
+      before: sunrise
+      offset: +1h30m
+    responses:
+    - action: run_script
+      path: /path/to/qc_night.sh
+      background: true
+      timeout: 2h
+    - action: notify
+      message: 'LNA 40 cm - night QC published: https://example.org/qc.html'
+  qc_now:
+    description: Run the QC pass now and republish the reports (manual)
+    responses:
+    - action: run_script
+      path: /path/to/qc_night.sh
+      background: true
+      timeout: 45m
+    - action: notify
+      message: 'LNA 40 cm - QC pass started; the site refreshes in a minute or two:
+        https://example.org/qc.html'

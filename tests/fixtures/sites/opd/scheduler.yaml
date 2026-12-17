@@ -1,0 +1,71 @@
+# Sanitized copy of checklist/scheduler.yaml from the lna40 repository.
+# Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+checklist:
+  make_queue:
+    description: Build tonight's robobs queue and send the observing plans
+    conditions:
+    - condition: time
+      after: sunrise
+      offset: 30m
+    - condition: time
+      before: sunset
+      offset: -30m
+    responses:
+    - action: run_script
+      path: /path/to/plan_robobs.sh
+      timeout: 20m
+    - action: send_photo
+      url: file:///path/to/obsplan_yesternight.png
+      message: LNA 40 cm - last night observations
+    - action: send_photo
+      url: file:///path/to/obsplan_tonight.png
+      message: LNA 40 cm - tonight observations plan
+  start_robobs:
+    description: Start robobs at sunset, in time for the evening sky flats
+    on_error: abort
+    conditions:
+    - condition: time
+      after: sunset
+    - condition: time
+      before: sunrise_twilight_begin
+    - condition: dome
+      slit: open
+    - condition: flag
+      instrument: site
+      is_not: lock
+    - condition: flag
+      instrument: dome
+      is_not: lock
+    - condition: flag
+      instrument: scheduler
+      is_not: operating
+    - condition: flag
+      instrument: robobs
+      is_not: operating
+    responses:
+    - action: telescope
+      do: unpark
+    - action: dome
+      do: track
+    - action: robobs
+      do: start
+  stop_robobs_end_of_night:
+    description: Stop robobs and the queue once the morning flats are done
+    conditions:
+    - condition: time
+      after: sunrise_twilight_begin
+      offset: 1h20m
+    - condition: time
+      before: sunrise
+      offset: 30m
+    - condition: flag
+      instrument: robobs
+      is: operating
+    responses:
+    - action: stop_all
+  on_scheduler_error:
+    description: Scheduler reported an error -> notify the operator
+    responses:
+    - action: notify
+      message: LNA 40 cm - scheduler reported a program ERROR (robobs continues with
+        the next program).
