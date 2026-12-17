@@ -166,10 +166,21 @@ Conditions
     #             sunrise, sunrise_twilight_begin, sunrise_twilight_end,
     #             "HH:MM" (UT)
 
-``dome`` — slit/flap state::
+``dome`` — slit/flap state, or whether the dome follows the telescope::
 
     - condition: dome
       slit: open               # slit: open|closed  or  flap: open|closed
+    - condition: dome
+      follows_telescope: false # true: the azimuths are within the tolerance
+      tolerance: 5             # degrees, required, more than 0 and less than 180
+
+  ``follows_telescope`` compares the dome and telescope azimuths of the
+  snapshot, the shorter way around the circle (359 and 1 are 2 degrees
+  apart). It is unknown when either azimuth is unknown. A dome follows a
+  moving telescope with a lag, and a dome whose centre is off the
+  telescope's axis points at a different azimuth, so choose the tolerance
+  to cover both, and combine it with ``telescope`` ``state: tracking`` and
+  ``state: not_slewing``.
 
 ``telescope`` — telescope state::
 
