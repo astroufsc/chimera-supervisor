@@ -38,7 +38,8 @@ from chimera_supervisor.core.parsing import (
 
 
 class Result(NamedTuple):
-    passed: bool
+    #: True (pass), False (fail) or None (unknown)
+    passed: bool | None
     message: str
 
 

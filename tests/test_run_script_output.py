@@ -399,13 +399,15 @@ def test_a_stop_during_a_script_leaves_the_item_unfinished():
         {"action": "robobs", "do": "start"},
     ]
     engine.load(checklist.parse_document({"item": {"responses": responses}}, "test"))
+    # a stored False status: the next evaluation fires the item
+    ctx.flags.update_item("item", False, changed=False, now=ctx.utcnow())
     threading.Timer(0.3, ctx.scripts.kill).start()
 
     with pytest.raises(CheckAbortedError):
         engine.evaluate_item(engine.items[0])
 
     assert ctx.robobs[0].calls == []
-    assert ctx.flags.item_status("item") is None
+    assert ctx.flags.item_status("item") is False
 
 
 def test_a_script_that_starts_after_the_stop_is_killed(tmp_path):

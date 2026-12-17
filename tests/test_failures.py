@@ -152,6 +152,7 @@ def test_stop_all_tries_every_step_when_each_one_hangs():
 
 CLOSE_ON_HUMIDITY = """
 close_on_humidity:
+  safety: true
   conditions:
     - condition: humidity
       above: 85
@@ -170,10 +171,30 @@ close_on_humidity:
 """
 
 
-def test_failed_close_is_not_sent_again():
-    """The item's stored status comes from its conditions, and the lock
-    that its responses set makes its own guard false: a close that failed
-    once is not tried again while the dome stays open."""
+def store_status(ctx, name, status):
+    """Give an item a stored status, as an earlier cycle would."""
+    ctx.flags.update_item(name, status, changed=False, now=ctx.utcnow())
+
+
+def close_on_wind(safety):
+    return f"""
+close_on_wind:
+  safety: {"true" if safety else "false"}
+  conditions:
+    - condition: dome
+      slit: open
+    - condition: wind_speed
+      above: 16
+  responses:
+    - action: dome
+      do: close_slit
+"""
+
+
+def test_failed_latched_close_is_not_sent_again_by_its_item():
+    """The lock that the responses set makes the item's own guard false, so
+    the item stops holding, and it does not send the close again while the
+    dome stays open."""
     engine, ctx = make_engine(CLOSE_ON_HUMIDITY)
     dome = ctx.domes[0]
     dome.slit_open = True
@@ -192,18 +213,7 @@ def test_failed_close_is_not_sent_again():
 def test_failed_close_without_a_lock_is_not_sent_again():
     """Without a lock the conditions stay true, and an ``on_change`` item
     does not fire again while they do."""
-    document = """
-close_on_wind:
-  conditions:
-    - condition: dome
-      slit: open
-    - condition: wind_speed
-      above: 16
-  responses:
-    - action: dome
-      do: close_slit
-"""
-    engine, ctx = make_engine(document)
+    engine, ctx = make_engine(close_on_wind(safety=True))
     dome = ctx.domes[0]
     dome.slit_open = True
     ctx.weather_stations[0].values["wind_speed"] = 20.0
@@ -236,22 +246,12 @@ def test_hung_command_does_not_stop_the_rest_of_a_close():
 
 
 @pytest.mark.parametrize("how", ["raise", "hang"])
-def test_failed_guard_read_does_not_fire_the_close(how):
-    """A condition that raises counts as false, so a close guarded by
-    ``dome slit: open`` does not fire while the read fails. It fires on the
+def test_failed_guard_read_keeps_a_normal_item_as_it_was(how):
+    """A condition that raises is unknown, so a normal item neither fires
+    nor rewrites its stored status while the read fails. It fires on the
     first cycle after the read works again."""
-    document = """
-close_on_wind:
-  conditions:
-    - condition: dome
-      slit: open
-    - condition: wind_speed
-      above: 16
-  responses:
-    - action: dome
-      do: close_slit
-"""
-    engine, ctx = make_engine(document)
+    engine, ctx = make_engine(close_on_wind(safety=False))
+    store_status(ctx, "close_on_wind", False)
     dome = ctx.domes[0]
     dome.slit_open = True
     ctx.weather_stations[0].values["wind_speed"] = 20.0
@@ -267,9 +267,25 @@ close_on_wind:
     assert dome.calls == ["close_slit"]
 
 
-def test_time_item_fires_again_after_one_failed_sun_read():
-    """A failed read sets the stored status to false for one cycle, and the
-    next cycle sees a change to true and fires again."""
+@pytest.mark.parametrize("how", ["raise", "hang"])
+def test_failed_guard_read_fires_a_safety_close(how):
+    """A safety item counts the unknown result as a pass, and the close
+    after a failed read is sent."""
+    engine, ctx = make_engine(close_on_wind(safety=True))
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    ctx.weather_stations[0].values["wind_speed"] = 20.0
+    break_method(dome, "is_slit_open", how)
+
+    engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+    assert not dome.slit_open
+    assert ctx.flags.item_status("close_on_wind") is True
+
+
+def test_time_item_does_not_fire_again_after_one_failed_sun_read():
+    """A failed read is unknown, so the stored status stays true and the
+    next cycle sees no change."""
     document = """
 evening:
   conditions:
@@ -280,17 +296,18 @@ evening:
       message: evening
 """
     engine, ctx = make_engine(document)
+    store_status(ctx, "evening", False)
     engine.run_cycle()
     engine.run_cycle()
     assert ctx.notifier.messages == ["evening"]
 
     ctx.site.hang("sunset")
     engine.run_cycle()
-    assert ctx.flags.item_status("evening") is False
+    assert ctx.flags.item_status("evening") is True
 
     ctx.site.heal("sunset")
     engine.run_cycle()
-    assert ctx.notifier.messages == ["evening", "evening"]
+    assert ctx.notifier.messages == ["evening"]
 
 
 def test_failed_site_clock_skips_every_item():

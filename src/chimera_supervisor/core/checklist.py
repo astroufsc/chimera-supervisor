@@ -76,8 +76,8 @@ class ChecklistItem:
     #: "continue": run remaining responses even if one fails (close-down
     #: lists); "abort": stop at the first failing response (open-up lists).
     on_error: str = "continue"
-    #: set by the ``safety`` key.  The CLI and the reload message show it;
-    #: the engine does not read it.
+    #: a safety item counts an unknown condition result as a pass, and it
+    #: fires the first time its conditions hold (see the engine).
     safety: bool = False
     #: where this item was defined (file path), for error messages
     source: str = ""

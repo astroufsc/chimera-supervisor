@@ -189,6 +189,13 @@ def supervisor(make_supervisor):
     return make_supervisor()
 
 
+def store_status(supervisor, name, status):
+    """Give an item a stored status, as an earlier cycle would."""
+    supervisor.store.update_item(
+        name, status, changed=False, now=supervisor.engine.ctx.utcnow()
+    )
+
+
 def test_a_start_with_a_failed_file_runs_no_automatic_item(supervisor, tmp_path):
     directory = tmp_path / "checklist"
     (directory / "open_close.yaml").write_text(
@@ -206,6 +213,8 @@ def test_a_start_with_a_failed_file_runs_no_automatic_item(supervisor, tmp_path)
     # the bot started after the checklist loaded
     assert supervisor.recorder.items_at_start == ["open_dome", "park"]
 
+    # a cycle that evaluates open_dome fires it
+    store_status(supervisor, "open_dome", False)
     supervisor.engine.run_cycle()
     assert "open_dome ran" not in supervisor.recorder.messages
     # manual commands keep working
@@ -284,6 +293,7 @@ def test_a_failed_start_keeps_the_stored_status(make_supervisor, tmp_path):
     (directory / "other.yaml").write_text(GOOD.format(name="other"))
     first = make_supervisor()
     first.__start__()
+    store_status(first, "close_at_sunrise", False)
     first.engine.run_cycle()
     assert first.recorder.messages == ["close_at_sunrise ran"]
     first.__stop__()
