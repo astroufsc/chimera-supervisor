@@ -74,8 +74,8 @@ class Context:
 
     flags: FlagBoard | None = None
     notifier: Notifier | None = None
-    #: held by the dome, telescope and stop_all actions while they command
-    #: the instruments; the controller gives both engines the same lock
+    #: held by the dome and telescope actions while they command the
+    #: instruments; the controller gives both engines the same lock
     commands: CommandLock = field(default_factory=CommandLock)
 
     #: diagnostic log; the controller passes its own logger so action output

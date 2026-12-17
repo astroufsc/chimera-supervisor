@@ -24,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -100,6 +101,30 @@ def _broadcast(ctx: Context, message: str) -> None:
 _URGENT = frozenset(
     {"close_slit", "close_flap", "close_cover", "park", "stop_tracking"}
 )
+
+
+def _each(label: str, instruments: list, command: Callable[[Any], None]) -> None:
+    """Run ``command`` on each of ``instruments``, also after one of them
+    fails, so that one instrument that raises does not leave the next one
+    as it was.  Then raise one ActionError that names each failure, as
+    ``<label> <n>`` counted from 1."""
+    failures = []
+    for number, instrument in enumerate(instruments, start=1):
+        try:
+            command(instrument)
+        except Exception as e:
+            failures.append(f"{label} {number}: {e}")
+    if failures:
+        raise ActionError("; ".join(failures))
+
+
+def _not_implemented(error: Exception) -> bool:
+    """Whether ``error`` is a NotImplementedError of the instrument.  A
+    proxy raises the error of a remote call as an Exception whose text
+    starts with the name of the error's class."""
+    return isinstance(error, NotImplementedError) or str(error).startswith(
+        "NotImplementedError"
+    )
 
 
 @contextlib.contextmanager
@@ -217,49 +242,48 @@ class DomeAction(Action):
 
     def execute(self, ctx: Context) -> None:
         with _command(ctx, self.do):
-            self._command_domes(ctx)
+            _each("dome", ctx.domes, lambda dome: self._command_dome(ctx, dome))
 
-    def _command_domes(self, ctx: Context) -> None:
-        for dome in ctx.domes:
-            if self.do == "open_slit":
-                _broadcast(ctx, "Opening dome slit...")
-                _guarded_open(
-                    ctx, "dome", dome.is_slit_open, dome.open_slit, "open dome slit"
-                )
-            elif self.do == "close_slit":
-                _guarded_close(
-                    ctx,
-                    dome.is_slit_open,
-                    dome.close_slit,
-                    "close dome slit",
-                    "Closing dome slit...",
-                )
-            elif self.do == "open_flap":
-                _broadcast(ctx, "Opening dome flap...")
-                _guarded_open(
-                    ctx, "dome", dome.is_flap_open, dome.open_flap, "open dome flap"
-                )
-            elif self.do == "close_flap":
-                # the dome may keep operating with the flap closed: no flag changes
-                if dome.is_flap_open():
-                    _broadcast(ctx, "Closing dome flap...")
-                    dome.close_flap()
-            elif self.do == "track":
-                _broadcast(ctx, "Activating dome tracking.")
-                dome.track()
-            elif self.do == "stand":
-                _broadcast(ctx, "Deactivating dome tracking.")
-                dome.stand()
-            elif self.do == "slew":
-                azimuth = self.azimuth
-                if azimuth == "oppose_sun":
-                    # sun_azimuth() returns a float, which crosses the bus;
-                    # sunpos() returns a Position, which does not
-                    azimuth = (ctx.site.sun_azimuth() + 180.0) % 360.0
-                azimuth = float(azimuth)
-                dome.stand()
-                _broadcast(ctx, f"Moving dome to azimuth {azimuth:.1f}...")
-                dome.slew_to_az(azimuth)
+    def _command_dome(self, ctx: Context, dome: Any) -> None:
+        if self.do == "open_slit":
+            _broadcast(ctx, "Opening dome slit...")
+            _guarded_open(
+                ctx, "dome", dome.is_slit_open, dome.open_slit, "open dome slit"
+            )
+        elif self.do == "close_slit":
+            _guarded_close(
+                ctx,
+                dome.is_slit_open,
+                dome.close_slit,
+                "close dome slit",
+                "Closing dome slit...",
+            )
+        elif self.do == "open_flap":
+            _broadcast(ctx, "Opening dome flap...")
+            _guarded_open(
+                ctx, "dome", dome.is_flap_open, dome.open_flap, "open dome flap"
+            )
+        elif self.do == "close_flap":
+            # the dome may keep operating with the flap closed: no flag changes
+            if dome.is_flap_open():
+                _broadcast(ctx, "Closing dome flap...")
+                dome.close_flap()
+        elif self.do == "track":
+            _broadcast(ctx, "Activating dome tracking.")
+            dome.track()
+        elif self.do == "stand":
+            _broadcast(ctx, "Deactivating dome tracking.")
+            dome.stand()
+        elif self.do == "slew":
+            azimuth = self.azimuth
+            if azimuth == "oppose_sun":
+                # sun_azimuth() returns a float, which crosses the bus;
+                # sunpos() returns a Position, which does not
+                azimuth = (ctx.site.sun_azimuth() + 180.0) % 360.0
+            azimuth = float(azimuth)
+            dome.stand()
+            _broadcast(ctx, f"Moving dome to azimuth {azimuth:.1f}...")
+            dome.slew_to_az(azimuth)
 
 
 # --------------------------------------------------------------------------
@@ -338,52 +362,57 @@ class TelescopeAction(Action):
 
     def execute(self, ctx: Context) -> None:
         with _command(ctx, self.do):
-            self._command_telescopes(ctx)
+            _each(
+                "telescope",
+                ctx.telescopes,
+                lambda tel: self._command_telescope(ctx, tel),
+            )
 
-    def _command_telescopes(self, ctx: Context) -> None:
-        for tel in ctx.telescopes:
-            if self.do == "unpark":
-                try:
-                    _broadcast(ctx, "Unparking telescope...")
-                    tel.unpark()
-                except Exception as e:
-                    _broadcast(ctx, str(e))
-                    raise ActionError(f"could not unpark telescope: {e}") from e
-            elif self.do == "park":
-                try:
-                    _broadcast(ctx, "Parking telescope...")
-                    tel.park()
-                except Exception as e:
-                    _broadcast(ctx, str(e))
-                    raise ActionError(f"could not park telescope: {e}") from e
-            elif self.do == "open_cover":
-                if not ctx.flags.can_open("telescope"):
-                    _broadcast(
-                        ctx,
-                        "Cannot open telescope cover due to supervisor constraints.",
-                    )
-                    raise ActionError(
-                        "cannot open telescope cover: supervisor constraints"
-                    )
-                _broadcast(ctx, "Opening telescope cover.")
-                tel.open_cover()
-            elif self.do == "close_cover":
-                _broadcast(ctx, "Closing telescope cover...")
-                tel.close_cover()
-            elif self.do == "stop_tracking":
+    def _command_telescope(self, ctx: Context, tel: Any) -> None:
+        if self.do == "unpark":
+            try:
+                _broadcast(ctx, "Unparking telescope...")
+                tel.unpark()
+            except Exception as e:
+                _broadcast(ctx, str(e))
+                raise ActionError(f"could not unpark telescope: {e}") from e
+        elif self.do == "park":
+            try:
+                _broadcast(ctx, "Parking telescope...")
+                tel.park()
+            except Exception as e:
+                _broadcast(ctx, str(e))
+                raise ActionError(f"could not park telescope: {e}") from e
+        elif self.do == "open_cover":
+            if not ctx.flags.can_open("telescope"):
+                _broadcast(
+                    ctx,
+                    "Cannot open telescope cover due to supervisor constraints.",
+                )
+                raise ActionError("cannot open telescope cover: supervisor constraints")
+            _broadcast(ctx, "Opening telescope cover.")
+            tel.open_cover()
+        elif self.do == "close_cover":
+            _broadcast(ctx, "Closing telescope cover...")
+            tel.close_cover()
+        elif self.do == "stop_tracking":
+            # a telescope that does not track, or that cannot tell or stop
+            # it, has no tracking to stop
+            try:
+                if not tel.is_tracking():
+                    return
                 _broadcast(ctx, "Stopping telescope tracking.")
                 tel.stop_tracking()
-            elif self.do == "slew":
-                if self.alt is not None:
-                    _broadcast(
-                        ctx, f"Slewing telescope to alt/az {self.alt}/{self.az}."
-                    )
-                    tel.slew_to_alt_az(self.alt, self.az)
-                else:
-                    _broadcast(
-                        ctx, f"Slewing telescope to ra/dec {self.ra}/{self.dec}."
-                    )
-                    tel.slew_to_ra_dec(self.ra, self.dec)
+            except Exception as e:
+                if not _not_implemented(e):
+                    raise
+        elif self.do == "slew":
+            if self.alt is not None:
+                _broadcast(ctx, f"Slewing telescope to alt/az {self.alt}/{self.az}.")
+                tel.slew_to_alt_az(self.alt, self.az)
+            else:
+                _broadcast(ctx, f"Slewing telescope to ra/dec {self.ra}/{self.dec}.")
+                tel.slew_to_ra_dec(self.ra, self.dec)
 
 
 # --------------------------------------------------------------------------
@@ -1004,12 +1033,31 @@ class RunScriptAction(Action):
 
 
 # --------------------------------------------------------------------------
-# scheduler / robobs / stop_all
+# scheduler / robobs / camera
 # --------------------------------------------------------------------------
+
+#: the scheduler states after a stop.  The scheduler stops on a thread of
+#: its own: stop() moves it to STOP, then STOPPING, and to OFF after the
+#: running program ends.  START, IDLE and BUSY mean that it still runs.
+_SCHEDULER_STOPPED = frozenset({"OFF", "STOP", "STOPPING", "SHUTDOWN"})
+
+
+def _stop_scheduler(scheduler: Any) -> None:
+    """Stop ``scheduler``, then read its state, and raise if it still runs.
+    A state that cannot be read raises too."""
+    scheduler.stop()
+    state = scheduler.state()
+    # an enum crosses the bus as its value; a local object keeps its type
+    state = str(getattr(state, "value", state)).upper()
+    if state not in _SCHEDULER_STOPPED:
+        raise ActionError(f"still {state} after the stop")
 
 
 @dataclass(frozen=True)
 class SchedulerAction(Action):
+    """``do:`` start | stop.  A stop reads the state of each scheduler after
+    it, and fails for a scheduler that still runs."""
+
     kind: ClassVar[str] = "scheduler"
 
     do: str  # "start" | "stop"
@@ -1038,12 +1086,10 @@ class SchedulerAction(Action):
     def execute(self, ctx: Context) -> None:
         if self.do == "start":
             _broadcast(ctx, "Starting scheduler.")
-            for sched in ctx.schedulers:
-                sched.start()
+            _each("scheduler", ctx.schedulers, lambda sched: sched.start())
         else:
             _broadcast(ctx, "Stopping scheduler.")
-            for sched in ctx.schedulers:
-                sched.stop()
+            _each("scheduler", ctx.schedulers, _stop_scheduler)
 
 
 @dataclass(frozen=True)
@@ -1077,93 +1123,131 @@ class RobObsAction(Action):
         controllers = [robobs for robobs in ctx.robobs if robobs is not None]
         if not controllers:
             raise ActionError("no robobs controller configured")
-        # `robobs:` accepts comma-separated locations exactly like
-        # `scheduler:`, and SchedulerAction fans out over all of them - this
-        # one used to `return` inside the loop and only ever touch the first.
-        for robobs in controllers:
-            if self.do == "start":
-                # Never start the night while the dome or the site is
-                # locked: a manual `run RobobsStart` executes responses
-                # without the checklist's conditions, and on 2026-07-22 it
-                # started the whole queue against a closed, operator-locked
-                # dome - autofocus on shut-dome darkness, science slews to
-                # nowhere. The locks are somebody's explicit "do not open";
-                # starting the robot must respect them from every path.
-                locked = [
-                    name for name in ("dome", "site") if ctx.flags.active_keys(name)
-                ]
-                if locked:
-                    _broadcast(
-                        ctx,
-                        f"NOT starting robobs: {', '.join(locked)} locked "
-                        f"(release the lock first).",
-                    )
-                    return
-                _broadcast(ctx, "Starting robobs and waking it up.")
-                try:
-                    robobs.start()
-                    robobs.wake()
-                except Exception as e:
-                    raise ActionError(f"could not start robobs: {e}") from e
-            elif self.do == "stop":
-                _broadcast(ctx, "Stopping robobs.")
-                try:
-                    robobs.stop()
-                except Exception as e:
-                    raise ActionError(f"could not stop robobs: {e}") from e
-            else:
-                try:
-                    robobs.wake()
-                except Exception as e:
-                    raise ActionError(f"could not wake robobs: {e}") from e
+        if self.do == "start":
+            # Never start the night while the dome or the site is locked: a
+            # manual run of an item executes its responses without the
+            # checklist's conditions, and the locks are somebody's explicit
+            # "do not open", which starting the robot must respect from
+            # every path.
+            locked = [name for name in ("dome", "site") if ctx.flags.active_keys(name)]
+            if locked:
+                _broadcast(
+                    ctx,
+                    f"NOT starting robobs: {', '.join(locked)} locked "
+                    f"(release the lock first).",
+                )
+                return
+            _broadcast(ctx, "Starting robobs and waking it up.")
+            _each("robobs", controllers, _start_robobs)
+        elif self.do == "stop":
+            _broadcast(ctx, "Stopping robobs.")
+            _each("robobs", controllers, _stop_robobs)
+        else:
+            _each("robobs", controllers, _wake_robobs)
+
+
+def _start_robobs(robobs: Any) -> None:
+    try:
+        robobs.start()
+        robobs.wake()
+    except Exception as e:
+        raise ActionError(f"could not start robobs: {e}") from e
+
+
+def _stop_robobs(robobs: Any) -> None:
+    try:
+        robobs.stop()
+    except Exception as e:
+        raise ActionError(f"could not stop robobs: {e}") from e
+
+
+def _wake_robobs(robobs: Any) -> None:
+    try:
+        robobs.wake()
+    except Exception as e:
+        raise ActionError(f"could not wake robobs: {e}") from e
 
 
 @dataclass(frozen=True)
-class StopAllAction(Action):
-    """Emergency stop: stop robobs, stop the scheduler, stop telescope
-    tracking.  Never raises: it always tries every step (legacy StopAll
-    semantics)."""
+class CameraAction(Action):
+    """``do: abort_exposure``: abort the exposure of each camera.  The
+    core's ``abort_exposure()`` returns False at once when the camera does
+    not expose, and otherwise returns after the exposure ended."""
 
-    kind: ClassVar[str] = "stop_all"
+    kind: ClassVar[str] = "camera"
+
+    do: str
 
     @classmethod
-    def _from_config(cls, cfg: dict, source: str) -> "StopAllAction":
-        check_keys(cfg, kind="action: stop_all", source=source, allowed={"action"})
-        return cls()
+    def _from_config(cls, cfg: dict, source: str) -> "CameraAction":
+        check_keys(
+            cfg,
+            kind="action: camera",
+            source=source,
+            allowed={"action", "do"},
+            required={"do"},
+        )
+        do = as_choice(
+            cfg["do"],
+            {"abort_exposure"},
+            kind="action: camera",
+            key="do",
+            source=source,
+        )
+        return cls(do=do)
 
     def to_config(self) -> dict:
-        return {"action": self.kind}
+        return {"action": self.kind, "do": self.do}
 
     def execute(self, ctx: Context) -> None:
-        # every instrument is guarded on its own, so one that raises does
-        # not skip the others
-        for robobs in ctx.robobs:
-            if robobs is None:
-                continue
-            try:
-                robobs.stop()
-            except Exception as e:
-                _broadcast(ctx, f"Error trying to stop robobs: {e}")
-        if ctx.robobs:
-            _broadcast(ctx, "Robobs stopped.")
+        def abort(camera: Any) -> None:
+            if camera.abort_exposure():
+                _broadcast(ctx, "Camera exposure aborted.")
 
-        for sched in ctx.schedulers:
-            try:
-                sched.stop()
-            except Exception as e:
-                _broadcast(ctx, f"Error trying to stop scheduler: {e}")
-        if ctx.schedulers:
-            _broadcast(ctx, "Scheduler stopped.")
+        _each("camera", ctx.cameras, abort)
 
-        with _command(ctx, "stop_tracking"):
-            for tel in ctx.telescopes:
-                try:
-                    if tel.is_tracking():
-                        tel.stop_tracking()
-                except NotImplementedError:
-                    pass
-                except Exception as e:
-                    _broadcast(ctx, str(e))
+
+# --------------------------------------------------------------------------
+# response groups
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ProcedureAction(Action):
+    """``item:`` the name of a group: a checklist item without conditions.
+    The loader puts the group's responses in place of this call
+    (core.checklist.call_groups), so an item runs them as its own, and this
+    action never runs itself."""
+
+    kind: ClassVar[str] = "procedure"
+
+    item: str
+    #: the group's responses, set by the loader
+    responses: tuple[Action, ...] = field(default=(), compare=False, repr=False)
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "ProcedureAction":
+        check_keys(
+            cfg,
+            kind="action: procedure",
+            source=source,
+            allowed={"action", "item"},
+            required={"item"},
+        )
+        return cls(
+            item=as_str(
+                cfg["item"], kind="action: procedure", key="item", source=source
+            )
+        )
+
+    def to_config(self) -> dict:
+        return {"action": self.kind, "item": self.item}
+
+    def execute(self, ctx: Context) -> None:
+        raise ActionError(
+            f"the call of group {self.item!r} runs only as the responses that "
+            "the loader copies in its place"
+        )
 
 
 @dataclass(frozen=True)

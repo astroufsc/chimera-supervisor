@@ -14,7 +14,8 @@ A checklist file is a mapping of item names to definitions::
           - condition: dew_gap
             below: 4
         responses:
-          - action: stop_all
+          - action: procedure
+            item: stop_observing
           - action: telescope
             do: close_cover
           - action: dome
@@ -22,6 +23,17 @@ A checklist file is a mapping of item names to definitions::
           - action: lock
             instrument: dome
             key: dew
+      stop_observing:
+        menu: false
+        responses:
+          - action: robobs
+            do: stop
+          - action: scheduler
+            do: stop
+          - action: telescope
+            do: stop_tracking
+          - action: camera
+            do: abort_exposure
 
 (The ``checklist:`` wrapper is optional.)  A top-level ``safety:`` key is
 not an item: it is the section of the safety rules (see core.rules), and
@@ -30,6 +42,12 @@ manual actions: they never run automatically and can be triggered by name
 (CLI ``run-action`` or Telegram ``/run``) — except the event hooks below,
 which the supervisor fires by itself.  ``menu: false`` keeps a manual item
 runnable by name but off the operator's ``/list`` menu.
+
+``action: procedure`` with ``item:`` calls a group: an item without
+conditions, here ``stop_observing``.  The loader copies the group's
+responses into each item that calls it, in place of the call
+(:func:`call_groups`), so the engine, the safety loop and the safety rules
+see only ordinary responses.  A group cannot call a group.
 """
 
 import pathlib
@@ -38,7 +56,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from chimera_supervisor.core import rules
-from chimera_supervisor.core.actions import Action, parse_action
+from chimera_supervisor.core.actions import Action, ProcedureAction, parse_action
 from chimera_supervisor.core.conditions import Condition, parse_condition
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.parsing import as_bool, as_choice, check_keys
@@ -68,6 +86,8 @@ EVENT_HOOKS = frozenset({ON_SCHEDULER_ERROR, ON_OBJECT_TOO_LOW})
 class ChecklistItem:
     name: str
     conditions: list[Condition] = field(default_factory=list)
+    #: the responses that run: those of ``written``, with the responses of
+    #: each group that it calls in place of the call (see call_groups)
     responses: list[Action] = field(default_factory=list)
     description: str = ""
     active: bool = True
@@ -85,6 +105,9 @@ class ChecklistItem:
     safety: bool = False
     #: where this item was defined (file path), for error messages
     source: str = ""
+    #: the responses as the file writes them, with each group call as an
+    #: ``action: procedure``; empty: the same as ``responses``
+    written: list[Action] = field(default_factory=list)
 
     @property
     def automatic(self) -> bool:
@@ -117,8 +140,15 @@ class ChecklistItem:
             out["safety"] = True
         if self.conditions:
             out["conditions"] = [condition.to_config() for condition in self.conditions]
-        out["responses"] = [response.to_config() for response in self.responses]
+        out["responses"] = [
+            response.to_config() for response in self.written or self.responses
+        ]
         return out
+
+    @property
+    def calls(self) -> list[str]:
+        """The names of the groups that this item calls, in order."""
+        return [r.item for r in self.written if isinstance(r, ProcedureAction)]
 
 
 def parse_item(name: str, cfg: object, source: str) -> ChecklistItem:
@@ -138,6 +168,7 @@ def parse_item(name: str, cfg: object, source: str) -> ChecklistItem:
             f"item {name!r}: 'responses' must be a non-empty list", source=source
         )
 
+    responses = [parse_action(r, where) for r in responses_cfg]
     return ChecklistItem(
         name=name,
         description=str(cfg.get("description", "")),
@@ -165,9 +196,79 @@ def parse_item(name: str, cfg: object, source: str) -> ChecklistItem:
             cfg.get("safety", False), kind=f"item {name!r}", key="safety", source=source
         ),
         conditions=[parse_condition(c, where) for c in conditions_cfg],
-        responses=[parse_action(r, where) for r in responses_cfg],
+        responses=list(responses),
         source=source,
+        written=responses,
     )
+
+
+def group(
+    items: dict[str, ChecklistItem], name: str, where: str, source: str
+) -> ChecklistItem:
+    """The group ``name`` among ``items``.  ``where`` and ``source`` say who
+    calls it, for the error: a group must exist, have no conditions and call
+    no group."""
+    found = items.get(name)
+    if found is None:
+        raise ConfigError(f"{where}: no item named {name!r}", source=source)
+    if found.conditions:
+        raise ConfigError(
+            f"{where}: {name!r} has conditions; a group has none", source=source
+        )
+    if found.calls:
+        raise ConfigError(
+            f"{where}: {name!r} calls the group {found.calls[0]!r}; "
+            "a group cannot call a group",
+            source=source,
+        )
+    return found
+
+
+def call_groups(items: list[ChecklistItem]) -> None:
+    """Put the responses of each group that an item calls in place of the
+    call, in each item's ``responses``.  Raises ConfigError for a group that
+    does not exist, has conditions or calls a group."""
+    by_name = {item.name: item for item in items}
+    for item in items:
+        if not item.calls:
+            continue
+        responses: list[Action] = []
+        for index, response in enumerate(item.written):
+            if not isinstance(response, ProcedureAction):
+                responses.append(response)
+                continue
+            called = group(
+                by_name,
+                response.item,
+                f"item {item.name!r}: action: procedure",
+                item.source,
+            )
+            # the call keeps the responses that it stands for, to show them
+            item.written[index] = ProcedureAction(
+                item=response.item, responses=tuple(called.responses)
+            )
+            responses.extend(called.responses)
+        item.responses = responses
+
+
+def response_lines(item: ChecklistItem) -> list[str]:
+    """The responses of ``item`` as YAML flow mappings, one a line, as the
+    file writes them: each group call is followed by the responses that the
+    loader copied in its place, indented."""
+    lines = []
+    for response in item.written or item.responses:
+        lines.append(_flow(response.to_config()))
+        if isinstance(response, ProcedureAction):
+            lines.extend(
+                "  " + _flow(copied.to_config()) for copied in response.responses
+            )
+    return lines
+
+
+def _flow(config: dict) -> str:
+    return yaml.safe_dump(
+        config, default_flow_style=True, sort_keys=False, width=1000
+    ).strip()
 
 
 def is_legacy_document(doc: object) -> bool:
@@ -217,8 +318,12 @@ def _read(path: pathlib.Path) -> object:
 
 
 def load_file(path: str | pathlib.Path) -> list[ChecklistItem]:
+    """The items of one file, with the groups that they call (which must
+    be in the same file) copied in."""
     path = pathlib.Path(path)
-    return parse_document(_read(path), str(path))
+    items = parse_document(_read(path), str(path))
+    call_groups(items)
+    return items
 
 
 def load_directory(directory: str | pathlib.Path) -> Checklist:
@@ -260,14 +365,26 @@ def load_directory(directory: str | pathlib.Path) -> Checklist:
                     source=str(path),
                 )
             section = found
-    if section is not None and section.open is not None:
-        if section.open.procedure not in seen:
-            raise ConfigError(
-                f"{rules.SECTION}: open: procedure: no item named "
-                f"{section.open.procedure!r}",
-                source=section.source,
-            )
+    call_groups(items)
+    if section is not None:
+        check_section(section, items)
     return Checklist(items, section)
+
+
+def check_section(section: Rules, items: list[ChecklistItem]) -> None:
+    """Check that the items that the ``safety:`` section names exist: its
+    ``stop:`` and ``close:`` groups, and its open procedure."""
+    by_name = {item.name: item for item in items}
+    for key in ("stop", "close"):
+        name = getattr(section, key)
+        if name is not None:
+            group(by_name, name, f"{rules.SECTION}: {key}", section.source)
+    if section.open is not None and section.open.procedure not in by_name:
+        raise ConfigError(
+            f"{rules.SECTION}: open: procedure: no item named "
+            f"{section.open.procedure!r}",
+            source=section.source,
+        )
 
 
 def dump_items(items: list[ChecklistItem]) -> str:

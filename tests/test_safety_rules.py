@@ -13,7 +13,13 @@ import yaml
 
 from chimera_supervisor.controllers.supervisor import Supervisor
 from chimera_supervisor.core import rules, safety_rules, snapshot
-from chimera_supervisor.core.actions import StopAllAction
+from chimera_supervisor.core.actions import (
+    CameraAction,
+    NotifyAction,
+    RobObsAction,
+    SchedulerAction,
+    TelescopeAction,
+)
 from chimera_supervisor.core.checklist import ChecklistItem
 from chimera_supervisor.core.engine import Engine
 from chimera_supervisor.core.exceptions import ConfigError
@@ -24,13 +30,30 @@ from .fakes import (
     FakeDome,
     FakeSite,
     FakeStartStop,
+    FakeSwitch,
     FakeWeatherStation,
     make_context,
 )
 
 
 def section(text: str) -> rules.Rules:
-    return rules.parse_section(yaml.safe_load(text)["safety"], "test")
+    """The section of ``text``.  A section that names no stop group names
+    ``stop_observing``."""
+    cfg = yaml.safe_load(text)["safety"]
+    cfg.setdefault("stop", "stop_observing")
+    return rules.parse_section(cfg, "test")
+
+
+def stop_observing() -> ChecklistItem:
+    return ChecklistItem(
+        "stop_observing",
+        responses=[
+            RobObsAction("stop"),
+            SchedulerAction("stop"),
+            TelescopeAction("stop_tracking"),
+            CameraAction("abort_exposure"),
+        ],
+    )
 
 
 T0 = datetime.datetime(2026, 7, 6, 3, 0, 0)
@@ -351,11 +374,19 @@ class StuckDome(FakeDome):
 
 
 def acting(text, dome=None):
-    """Cycles over a runner in act mode."""
+    """Cycles over a runner in act mode, with the stop group
+    stop_observing, which an engine over the same context runs."""
     cycles = Cycles(text)
     if dome is not None:
         cycles.ctx.domes = [dome]
-    runner = safety_rules.Runner(cycles.tracker.rules, "act", logging.getLogger("t"))
+    engine = Engine(ctx=cycles.ctx, store=cycles.ctx.flags)
+    runner = safety_rules.Runner(
+        cycles.tracker.rules,
+        "act",
+        logging.getLogger("t"),
+        stop=stop_observing(),
+        run=engine.run_responses,
+    )
     runner.tracker = cycles.tracker
 
     def cycle(minutes=1.0, slit=True, **values):
@@ -387,9 +418,9 @@ def test_a_failed_close_runs_again_until_the_dome_reads_closed():
     )
     alerts = [m for m in ctx.notifier.messages if "could not close" in m]
     assert alerts == [
-        "safety rules: could not close the dome (could not close dome slit: no "
-        "answer within 300 s); the close runs again after a backoff while a "
-        "reason to close holds"
+        "safety rules: could not close the dome (dome 1: could not close dome "
+        "slit: no answer within 300 s); the close runs again after a backoff "
+        "while a reason to close holds"
     ]
     assert (
         "safety rules: the close of the dome worked again (failed tries before: 3)"
@@ -464,6 +495,51 @@ def test_act_mode_in_the_safety_cycle(tmp_path):
     assert instruments["/Dome/0"].calls == ["close_slit"]
 
 
+CLOSE_DOWN = """
+safety:
+  stop: stop_observing
+  close: close_down
+  humidity: {close_above: 98}
+checklist:
+  close_down:
+    menu: false
+    responses:
+      - action: fan
+        do: switch_off
+        fan: /Fan/0
+      - action: dome
+        do: close_slit
+  stop_observing:
+    menu: false
+    responses:
+      - action: robobs
+        do: stop
+"""
+
+
+def test_act_mode_runs_the_stop_and_the_close_group_once(tmp_path):
+    supervisor, instruments = supervisor_over_fakes(tmp_path, CLOSE_DOWN, "act")
+    fan, dome, robobs = (instruments[n] for n in ("/Fan/0", "/Dome/0", "/RobObs/0"))
+    dome.slit_open = True
+    fan.on = True
+    instruments["/Weather/0"].values["humidity"] = 99.0
+
+    supervisor._safety_cycle()
+    # the safety loop stops the observing and closes the slit, and the fan
+    # waits for the main loop
+    assert robobs.calls == ["stop"]
+    assert dome.calls == ["close_slit"]
+    assert fan.calls == []
+    supervisor._run_jobs()
+    assert fan.calls == ["switch_off"]
+
+    supervisor._safety_cycle()
+    supervisor._run_jobs()
+    assert robobs.calls == ["stop"]
+    assert dome.calls == ["close_slit"]
+    assert fan.calls == ["switch_off"]
+
+
 def test_the_close_of_the_rules_waits_for_the_command_that_runs():
     ctx, cycle = acting("safety:\n  humidity: {close_above: 98}\n")
     ctx.domes[0].slit_open = True
@@ -530,17 +606,31 @@ def test_the_heartbeat_allows_for_the_stop_and_the_close():
     ctx = cycles.ctx
     ctx.domes[0].slit_open = True
     beats = []
+
+    def beat():
+        beats.append(ctx.robobs[0].calls + ctx.domes[0].calls)
+
+    # as the safety engine, which runs the group, beats before each response
+    engine = Engine(
+        ctx=ctx,
+        store=ctx.flags,
+        response_started=lambda seconds: beat(),
+        response_bound=300.0,
+    )
     runner = safety_rules.Runner(
         cycles.tracker.rules,
         "act",
         logging.getLogger("t"),
-        beat=lambda: beats.append(ctx.robobs[0].calls + ctx.domes[0].calls),
+        beat=beat,
+        stop=stop_observing(),
+        run=engine.run_responses,
     )
     runner.tracker = cycles.tracker
     cycles.run(humidity=99.0)
     runner.cycle(ctx, [])
-    # one beat before the stop, and one before the close
-    assert beats == [[], ["stop"]]
+    # one beat before each response of the stop group, and one before the
+    # close of the slit
+    assert beats == [[], ["stop"], ["stop"], ["stop"], ["stop"]]
     assert ctx.domes[0].calls == ["close_slit"]
 
 
@@ -593,7 +683,7 @@ def opening(mode="act"):
     reads."""
     cycles = Cycles(OPEN)
     cycles.ctx.sun = RisingSun()
-    procedure = ChecklistItem("open_dome_at_sunset", responses=[StopAllAction()])
+    procedure = ChecklistItem("open_dome_at_sunset", responses=[NotifyAction("open")])
     handed = []
     runner = safety_rules.Runner(
         cycles.tracker.rules,
@@ -739,15 +829,27 @@ def test_without_an_open_the_safety_snapshot_does_not_read_robobs(tmp_path):
     assert "robobs" not in supervisor.safety_engine.ctx.readers
 
 
+#: a stop group, for a document whose section names none
+STOP_GROUP = (
+    "stop_observing:\n  menu: false\n  responses:\n"
+    "    - action: robobs\n      do: stop\n"
+)
+
+
 def supervisor_over_fakes(tmp_path, document, mode):
     """A Supervisor over the fakes with its checklist loaded, and no loop
-    running: the test runs the cycles."""
+    running: the test runs the cycles.  A safety section that names no stop
+    group gets STOP_GROUP."""
     instruments = {
         "/Site/0": FakeSite(),
         "/Dome/0": FakeDome(),
         "/Weather/0": FakeWeatherStation(),
         "/RobObs/0": FakeStartStop(),
+        "/Fan/0": FakeSwitch(),
     }
+    if "safety:" in document and "stop:" not in document:
+        document = document.replace("safety:\n", "safety:\n  stop: stop_observing\n")
+        document += STOP_GROUP
     (tmp_path / "checklist.yaml").write_text(document)
     supervisor = Supervisor()
     supervisor["checklist_dir"] = str(tmp_path)

@@ -271,7 +271,8 @@ stop_robobs_at_dawn:
     - condition: robobs
       running: true
   responses:
-    - action: stop_all
+    - action: robobs
+      do: stop
 """
     )
     assert sorted(supervisor.safety_engine.ctx.readers) == [

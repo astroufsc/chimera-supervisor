@@ -728,8 +728,13 @@ class Supervisor(ChimeraObject):
             previous=self._rules,
             procedure=section.open and self.engine.item(section.open.procedure),
             hand_off=self._hand_off,
-            # a stop or a close of the rules may take as long as a command
+            # a close of the slit may take as long as a command
             beat=lambda: self._safety_loop.beat(self.safety_engine.response_bound),
+            stop=self.engine.item(section.stop),
+            close=section.close and self.engine.item(section.close),
+            # the groups run as the responses of a safety item: on the
+            # safety loop, and those that it does not run on the main loop
+            run=lambda group: self.safety_engine.run_responses(group),
         )
 
     def run_action(self, name: str) -> bool:
@@ -757,6 +762,15 @@ class Supervisor(ChimeraObject):
 
     def items(self) -> list[str]:
         return [item.name for item in self.engine.items]
+
+    def item_responses(self, name: str) -> list[str] | None:
+        """The responses of an item, one line each, as the file writes
+        them: each group call is followed by the responses that it copies,
+        indented.  None when there is no such item."""
+        item = self.engine.item(name)
+        if item is None:
+            return None
+        return checklist.response_lines(item)
 
     def manual_items(self) -> list[str]:
         return self.engine.manual_items()
