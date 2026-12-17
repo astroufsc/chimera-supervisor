@@ -143,6 +143,23 @@ class SlowDome(FakeDome):
         self.release.wait(10)
 
 
+class SlowClosingDome(FakeDome):
+    """A dome whose slit closes until the test releases it.  Like a chimera
+    dome, ``close_slit`` returns when the slit is closed, and the slit reads
+    open until then."""
+
+    def __init__(self):
+        super().__init__()
+        self.moving = threading.Event()
+        self.release = threading.Event()
+
+    def close_slit(self):
+        self.calls.append("close_slit")
+        self.moving.set()
+        self.release.wait(10)
+        self.slit_open = False
+
+
 class FakeTelescope(Faults):
     def __init__(self):
         self.parked = True
