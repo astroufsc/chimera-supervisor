@@ -9,17 +9,15 @@ site coordinates.  The rest of the observatory is the fakes of
 ``tests/fakes.py`` with a few rules that the real controller and instruments
 supply:
 
-- the flags start as after a first start and the operator's bootstrap:
-  every role READY, the weather station flags UNSET;
+- the flags start as after a first start: no role holds a lock key, and
+  the weather station flags are UNSET;
 - the snapshot at the start of each cycle reads the same fakes that take
   the commands;
 - the weather is fine all day, and every station has fresh data;
-- a parked or unparked telescope sets the telescope and dome flags, and the
-  scheduler's state sets the scheduler flag, as the controller's event
-  watchers do;
 - a queue loaded with ``configure_scheduler`` keeps the scheduler busy for
   :data:`QUEUE_TIME`; robobs keeps it busy while robobs is on, and a stop
-  of either makes it idle at once;
+  of either makes it idle at once.  The scheduler reports ``BUSY`` or
+  ``IDLE`` and robobs reports whether it runs;
 - ``run_script`` and the file reading of ``configure_scheduler`` are stubs
   that succeed, and photos and messages go to a ``RecordingNotifier``.
 
@@ -39,7 +37,6 @@ from chimera_supervisor.core import actions
 from chimera_supervisor.core.checklist import ChecklistItem
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.engine import Engine, Observer
-from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 from chimera_supervisor.notification import RecordingNotifier
 from chimera_supervisor.persistence.state import StateStore
 
@@ -162,31 +159,6 @@ class EphemSite:
 # ----------------------------------------------------------------------
 
 
-def _set_flag(store: StateStore, instrument: str, flag: Flag) -> None:
-    # the controller's event watchers ignore a refused change (a lock)
-    with contextlib.suppress(Exception):
-        store.set_flag(instrument, flag)
-
-
-class DayTelescope(FakeTelescope):
-    """Parking and unparking set the flags as the controller's telescope
-    event watchers do."""
-
-    def __init__(self, store: StateStore):
-        super().__init__()
-        self.store = store
-
-    def park(self):
-        super().park()
-        _set_flag(self.store, "telescope", Flag.CLOSE)
-        _set_flag(self.store, "dome", Flag.CLOSE)
-
-    def unpark(self):
-        super().unpark()
-        _set_flag(self.store, "telescope", Flag.READY)
-        _set_flag(self.store, "dome", Flag.READY)
-
-
 class DayRobobs(FakeStartStop):
     """While robobs is on it keeps the scheduler busy, and it empties the
     scheduler's queue when it stops."""
@@ -195,6 +167,9 @@ class DayRobobs(FakeStartStop):
         super().__init__()
         self.on = False
         self.scheduler: DayScheduler | None = None
+
+    def is_running(self):
+        return self.on
 
     def start(self):
         super().start()
@@ -209,17 +184,17 @@ class DayRobobs(FakeStartStop):
 
 
 class DayScheduler(FakeStartStop):
-    """Busy while it runs a loaded queue or while robobs is on.  Each change
-    of state sets the scheduler flag, as the controller's state watcher
-    does."""
+    """Busy while it runs a loaded queue or while robobs is on."""
 
-    def __init__(self, store: StateStore, robobs: DayRobobs, clock):
+    def __init__(self, robobs: DayRobobs, clock):
         super().__init__()
-        self.store = store
         self.robobs = robobs
         self.clock = clock
         self.queue_ends: datetime.datetime | None = None
         self.busy = False
+
+    def state(self):
+        return "BUSY" if self.busy else "IDLE"
 
     def start(self):
         super().start()
@@ -234,10 +209,7 @@ class DayScheduler(FakeStartStop):
     def update(self) -> None:
         if self.queue_ends is not None and self.clock() >= self.queue_ends:
             self.queue_ends = None
-        busy = self.robobs.on or self.queue_ends is not None
-        if busy != self.busy:
-            self.busy = busy
-            _set_flag(self.store, "scheduler", Flag.OPERATING if busy else Flag.READY)
+        self.busy = self.robobs.on or self.queue_ends is not None
 
 
 @dataclass
@@ -251,14 +223,14 @@ class Observatory:
     def __post_init__(self):
         self.site = EphemSite(self.spec, self.start)
         self.dome = FakeDome()
-        self.telescope = DayTelescope(self.store)
+        self.telescope = FakeTelescope()
         # a mirror that kept the day's heat
         self.telescope.sensors = [("TM1", 14.0), ("FrontRing", 12.0)]
         self.stations = [
             FakeWeatherStation(ut=self.start) for _ in range(self.spec.stations)
         ]
         self.robobs = DayRobobs()
-        self.scheduler = DayScheduler(self.store, self.robobs, self.site.ut)
+        self.scheduler = DayScheduler(self.robobs, self.site.ut)
         self.robobs.scheduler = self.scheduler
         self.switches: dict[str, FakeSwitch] = {}
         self.notifier = RecordingNotifier()
@@ -280,7 +252,6 @@ class Observatory:
         )
         for role in ("site", "telescope", "camera", "dome", "scheduler", "robobs"):
             self.store.register_instrument(role)
-            self.store.set_flag(role, Flag.READY)
         names = ["weatherstations"]
         if self.spec.stations > 1:
             names = [f"weatherstations_{i + 1:02d}" for i in range(self.spec.stations)]
