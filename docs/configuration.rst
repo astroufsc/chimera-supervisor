@@ -44,9 +44,10 @@ Semantics
   (close-down lists must try everything); ``abort`` stops at the first
   failure (don't take flats if the dome didn't open).
 * An item is done only after all its responses succeed. After a failure it
-  fires again while its conditions hold, after 1, 2, 4 and then 8 cycles,
-  and at most 10 minutes later. The first failure and the success that ends
-  the streak are broadcast.
+  fires again while its conditions hold, after 1, 2, 4 and then 8 cycles
+  of its loop (a safety item counts safety cycles), and at most 10 minutes
+  later. The first failure and the success that ends the streak are
+  broadcast.
 * ``safety`` must be ``true`` or ``false``; any other value is a load
   error. An item with ``safety: true`` counts an unknown result as a pass,
   and it fires the first time that its conditions hold, also with no stored
@@ -124,14 +125,17 @@ never delays them. Two controller keys set it:
   often, or at once when the cycle before it took longer.
 * ``safety_read_timeout`` (seconds, default 5): the bound on the reads of
   the safety snapshot. It reads the time, the domes and the weather
-  stations, and the telescopes when a safety item has a ``telescope``
-  condition. The flag conditions read the state store.
+  stations, and the telescopes, schedulers or robobs when a safety item has
+  a ``telescope``, ``scheduler`` or ``robobs`` condition. The flag
+  conditions read the state store.
 
 The safety loop runs the ``dome``, ``telescope``, ``stop_all``, ``lock``
 and ``notify`` responses of a safety item. It gives the other responses
 (``send_photo``, ``run_script``, ``fan``, ``set_flag`` and the rest) to the
-main loop. With ``on_error: abort``, a failed response stops the list,
-and the other responses do not run.
+main loop, which runs them after the responses of the safety loop, in
+their order. So a ``fan`` listed before the close of the slit switches
+after the close. With ``on_error: abort``, a failed response stops the
+list, and the other responses do not run.
 
 The main loop runs the other items, and it is the one worker of the
 procedures: the responses that the safety loop gives it, the items run

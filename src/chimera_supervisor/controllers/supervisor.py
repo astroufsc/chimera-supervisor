@@ -64,6 +64,11 @@ _ROLE_CONTEXT_ATTR = {
     "weatherstations": "weather_stations",
 }
 
+#: the roles that the safety snapshot reads only when a safety item has a
+#: condition of the same kind; it always reads the domes and the weather
+#: stations
+_SAFETY_READS_ON_DEMAND = ("telescope", "scheduler", "robobs")
+
 #: roles that get one flag PER instance (``weatherstations_01``, …). Every
 #: other role is addressed by its bare name from actions and conditions.
 _PLURAL_FLAG_ROLES = ("weatherstations",)
@@ -484,17 +489,17 @@ class Supervisor(ChimeraObject):
         """The context of the safety engine: the command proxies, the flags
         and the notifier of ``ctx``, with a site and reader proxies of its
         own that wait at most ``safety_read_timeout``.  Its snapshot reads
-        the domes and the weather stations, and the telescopes only when a
-        safety item has a ``telescope`` condition."""
+        the domes and the weather stations, and the telescopes, schedulers
+        or robobs only when a safety item has a condition of that kind."""
         timeout = float(self["safety_read_timeout"])
-        roles = ["dome", "weatherstations"]
-        if any(
-            condition.kind == "telescope"
+        kinds = {
+            condition.kind
             for item in items
             if item.safety
             for condition in item.conditions
-        ):
-            roles.append("telescope")
+        }
+        roles = ["dome", "weatherstations"]
+        roles += [role for role in _SAFETY_READS_ON_DEMAND if role in kinds]
         return dataclasses.replace(
             ctx,
             site=(self._proxies("site", timeout) or [None])[0],
