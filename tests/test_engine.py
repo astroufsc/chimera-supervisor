@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
 import datetime
+import logging
 
 import yaml
 
@@ -16,6 +17,15 @@ def make_engine(document, ctx=None):
     engine = Engine(ctx=ctx, store=ctx.flags)
     engine.load(checklist.parse_document(yaml.safe_load(document), "test"))
     return engine, ctx
+
+
+def store_status(ctx, name, status):
+    """Give an item a stored status, as an earlier cycle would."""
+    ctx.flags.update_item(name, status, changed=False, now=ctx.utcnow())
+
+
+def fail(*args):
+    raise TimeoutError("no answer")
 
 
 CLOSE_ON_DEW = """
@@ -37,9 +47,13 @@ close_on_dew:
 def test_responses_fire_only_on_status_change():
     engine, ctx = make_engine(CLOSE_ON_DEW)
     dome = ctx.domes[0]
-    dome.slit_open = True
     ctx.weather_stations[0].values.update(temperature=10.0, dew_point=8.0)
 
+    # the first cycle records the status (slit closed: False)
+    engine.run_cycle()
+    assert dome.calls == []
+
+    dome.slit_open = True
     engine.run_cycle()
     assert dome.calls == ["close_slit"]
     assert ctx.flags.has_key("dome", "dew")
@@ -94,8 +108,10 @@ open_up:
       message: should not happen
 """
     engine, ctx = make_engine(document)
+    store_status(ctx, "open_up", False)
     # site flag UNSET -> open_slit raises ActionError -> abort
     engine.run_cycle()
+    assert ctx.domes[0].calls == []
     assert "should not happen" not in ctx.notifier.messages
 
 
@@ -112,6 +128,7 @@ close_down:
       message: kept going
 """
     engine, ctx = make_engine(document)
+    store_status(ctx, "close_down", False)
     ctx.robobs.clear()  # robobs action fails: none configured
     engine.run_cycle()
     assert "kept going" in ctx.notifier.messages
@@ -226,15 +243,170 @@ reopen:
     assert ctx.flags.get_since("reopen", 0) is not None
 
 
-def test_condition_crash_counts_as_failed():
+def test_condition_crash_is_unknown_and_keeps_the_stored_status():
     engine, ctx = make_engine(CLOSE_ON_DEW)
-    ctx.domes[0].slit_open = True
-    ctx.weather_stations.clear()  # dew_gap: no stations -> fail-safe True? no:
-    # bare threshold with no stations at all -> stale rule (True); make the
-    # dome check crash instead to exercise the exception path
-    ctx.domes.clear()
+    ctx.weather_stations[0].values.update(temperature=10.0, dew_point=8.0)
+    ctx.domes.clear()  # the dome condition raises
     engine.run_cycle()  # must not raise
+    assert ctx.flags.item_status("close_on_dew") is None
+
+    store_status(ctx, "close_on_dew", False)
+    before = ctx.flags.item_times("close_on_dew")
+    advance(ctx, minutes=1)
+    engine.run_cycle()
     assert ctx.flags.item_status("close_on_dew") is False
+    assert ctx.flags.item_times("close_on_dew") == before
+
+
+def test_a_raising_condition_gives_an_unknown_result():
+    engine, ctx = make_engine(CLOSE_ON_DEW)
+    ctx.weather_stations[0].values.update(temperature=10.0, dew_point=8.0)
+    ctx.domes[0].is_slit_open = fail
+    results = []
+    engine.observer.check_complete = lambda item, cond, res: results.append(res)
+    assert engine.evaluate_item(engine.item("close_on_dew")) is None
+    assert results[0].passed is None
+    assert "TimeoutError" in results[0].message
+
+
+TIME_ONLY = """
+evening:
+  conditions:
+    - condition: dome
+      slit: closed
+    - condition: time
+      after: sunset
+  responses:
+    - action: notify
+      message: evening
+"""
+
+
+def test_unknown_neither_fires_a_normal_item_nor_arms_it_again():
+    engine, ctx = make_engine(TIME_ONLY)
+    store_status(ctx, "evening", True)  # it fired already
+    ctx.domes[0].is_slit_open = fail
+    engine.run_cycle()
+    assert ctx.flags.item_status("evening") is True
+
+    del ctx.domes[0].is_slit_open  # the read works again
+    engine.run_cycle()
+    assert ctx.notifier.messages == []
+
+
+def test_unknown_does_not_fire_an_armed_normal_item():
+    engine, ctx = make_engine(TIME_ONLY)
+    store_status(ctx, "evening", False)
+    ctx.domes[0].is_slit_open = fail
+    engine.run_cycle()
+    assert ctx.notifier.messages == []
+    assert ctx.flags.item_status("evening") is False
+
+
+def test_a_failure_after_an_unknown_condition_fails_the_item():
+    document = """
+evening:
+  conditions:
+    - condition: dome
+      slit: closed
+    - condition: time
+      before: sunset
+  responses:
+    - action: notify
+      message: evening
+"""
+    engine, ctx = make_engine(document)
+    ctx.domes[0].is_slit_open = fail
+    assert engine.evaluate_item(engine.item("evening")) is False
+    assert ctx.flags.item_status("evening") is False
+
+
+SAFETY_CLOSE = """
+close:
+  safety: true
+  conditions:
+    - condition: dome
+      slit: open
+    - condition: time
+      after: sunset
+  responses:
+    - action: notify
+      message: closing
+    - action: dome
+      do: close_slit
+"""
+
+
+def test_a_safety_item_counts_unknown_as_a_pass():
+    engine, ctx = make_engine(SAFETY_CLOSE)
+    store_status(ctx, "close", False)
+    ctx.domes[0].is_slit_open = fail
+    engine.run_cycle()
+    assert ctx.notifier.messages[0] == "closing"
+    assert ctx.flags.item_status("close") is True
+
+
+def test_a_safety_item_fires_on_an_unresolved_role_and_alerts():
+    engine, ctx = make_engine(SAFETY_CLOSE)
+    ctx.domes.clear()
+    engine.run_cycle()
+    assert "closing" in ctx.notifier.messages
+    assert any("no instrument resolved" in m for m in ctx.notifier.messages)
+
+
+def test_first_sight_records_a_normal_item_without_firing():
+    engine, ctx = make_engine(TIME_ONLY)
+    engine.run_cycle()
+    assert ctx.notifier.messages == []
+    assert ctx.flags.item_status("evening") is True
+
+    engine.run_cycle()
+    assert ctx.notifier.messages == []
+
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    ctx.domes[0].slit_open = False
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["evening"]
+
+
+def test_first_sight_fires_a_safety_item():
+    engine, ctx = make_engine(SAFETY_CLOSE)
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert ctx.domes[0].calls == ["close_slit"]
+
+
+def test_first_sight_does_not_change_run_always():
+    document = """
+keep_closing:
+  run: always
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: notify
+      message: closing again
+"""
+    engine, ctx = make_engine(document)
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["closing again"]
+
+
+def test_an_unknown_result_is_logged_once_per_change(caplog):
+    engine, ctx = make_engine(TIME_ONLY)
+    ctx.domes[0].is_slit_open = fail
+    with caplog.at_level(logging.INFO, logger=engine.log.name):
+        engine.run_cycle()
+        engine.run_cycle()
+        del ctx.domes[0].is_slit_open
+        engine.run_cycle()
+        engine.run_cycle()
+    unknown = [r for r in caplog.records if "result unknown" in r.getMessage()]
+    assert len(unknown) == 1
+    assert "TimeoutError('no answer')" in unknown[0].getMessage()
+    assert sum("known again" in r.getMessage() for r in caplog.records) == 1
 
 
 GATED_FOR = """

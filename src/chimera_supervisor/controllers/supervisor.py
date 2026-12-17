@@ -213,7 +213,7 @@ class Supervisor(ChimeraObject):
                 message = (
                     "supervisor role(s) configured but NOT resolved: "
                     + ", ".join(missing)
-                    + " — checklist items guarding them cannot fire"
+                    + " — of the items that read them, only safety items can fire"
                 )
                 self.log.error(message)
                 try:

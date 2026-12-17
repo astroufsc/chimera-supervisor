@@ -227,11 +227,29 @@ condition_state(item TEXT, index INTEGER, since TEXT, PRIMARY KEY(item, index))
 
 Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 
-## Engine semantics (unchanged, now documented)
+## Engine semantics
 
-- Conditions are evaluated in order; first failure stops the item (short-circuit AND).
-- Responses fire when all conditions pass AND (item is `run: always` or the
-  aggregate status flipped false→true since the last evaluation).
+- A condition gives pass, fail or unknown. A condition that raises gives
+  unknown, with the exception in its message. Missing weather data keeps the
+  answers that the conditions give for it (see `docs/configuration.rst`).
+- Conditions are evaluated in order. The first failure stops the item, and
+  the item fails (short-circuit AND). An unknown condition does not stop the
+  item: if no later condition fails, the item is unknown. If every condition
+  passes, the item passes. The checklist has no OR and no negation of
+  conditions, so AND is the only combination.
+- A normal item whose result is unknown keeps its stored status. It does not
+  fire, and the stored status is not rewritten, so an error neither fires the
+  item nor arms it again.
+- An item with `safety: true` counts an unknown result as a pass, so it
+  fires, and it stores the pass.
+- Responses fire when the item passes AND (item is `run: always` or the
+  stored status is false, so the status flipped false→true).
+- First sight: with no stored status (a new or renamed item, or a new state
+  database), a `run: on_change` item records its status without firing,
+  except a safety item, which fires the first time that its conditions hold.
+  `run: always` items fire whenever they pass.
+- An unknown result is logged with its reason when it starts and when its
+  reason changes, and once when the item's result is known again.
 - `on_error: continue` runs remaining responses even if one fails ("close
   everything you can"); `abort` stops at the first failure ("don't take flats
   if the dome didn't open").

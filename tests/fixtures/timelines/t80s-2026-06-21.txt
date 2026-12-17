@@ -5,14 +5,6 @@
 # sunrise_twilight_begin  06-22 10:12 UT  06-22 06:12 local
 # sunrise_twilight_end    06-22 10:41 UT  06-22 06:41 local
 # sunrise                 06-22 11:39 UT  06-22 07:39 local
-06-21 16:00 UT  06-21 12:00 local  sun  +35.3  CheckWS02_OK
-06-21 16:00 UT  06-21 12:00 local  sun  +35.3  SwitchDomeLightOnSunrise
-06-21 16:00 UT  06-21 12:00 local  sun  +35.3  MakeQueue
-06-21 16:00 UT  06-21 12:00 local  sun  +35.3  CheckWS01_OK
-06-21 16:00 UT  06-21 12:00 local  sun  +35.3  CheckWS03_OK
-06-21 16:00 UT  06-21 12:00 local  sun  +35.3  CheckTelescopeParked
-06-21 16:00 UT  06-21 12:00 local  sun  +35.3  LockDomeOnSunrise
-06-21 19:37 UT  06-21 15:37 local  sun  +22.4  UnlockDomeOnSunset
 06-21 19:52 UT  06-21 15:52 local  sun  +20.2  OpenDomeAtSunset
 06-21 19:53 UT  06-21 15:53 local  sun  +20.0  CoolM1
 06-21 21:40 UT  06-21 17:40 local  sun   +1.6  SendPhotoOnSkyFlat
