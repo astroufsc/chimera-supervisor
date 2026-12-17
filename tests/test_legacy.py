@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from chimera_supervisor.core import checklist, legacy
+from chimera_supervisor.core.exceptions import ConfigError
 
 # the production files (a working copy also lives in this repo's untracked
 # supervisor/ directory); override with T80S_SUPERVISOR_DIR
@@ -318,7 +319,13 @@ t80s_files = (
 @pytest.mark.skipif(not t80s_files, reason="T80S supervisor configs not available")
 @pytest.mark.parametrize("path", t80s_files, ids=lambda p: p.name)
 def test_every_t80s_file_converts_and_reparses(path):
-    items, converted, _ = legacy.convert_file(path)
+    try:
+        items, converted, _ = legacy.convert_file(path)
+    except ConfigError as e:
+        # 1.x kept the instrument state in the role flags; a file that sets
+        # or tests one needs the conditions on the live state instead
+        assert "flag holds" in str(e)
+        return
     assert items, f"{path} produced no items"
 
     # structure preserved: same number of items / conditions / responses

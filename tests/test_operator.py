@@ -32,7 +32,10 @@ class FakeSupervisor:
         self.locked.append((instrument, key))
 
     def unlock_instrument(self, instrument, key):
-        return (instrument, key) in self.locked
+        if (instrument, key) not in self.locked:
+            return None
+        self.locked.remove((instrument, key))
+        return sorted(k for i, k in self.locked if i == instrument)
 
     def reload_checklist(self):
         return "checklist loaded: 2 item(s)"
@@ -83,6 +86,15 @@ def test_info_lock_unlock_reload():
     assert "unlocked" in commands.handle("unlock", ["dome", "dew"]).text
     assert "not locked" in commands.handle("unlock", ["dome", "x"]).text
     assert "loaded" in commands.handle("reload", []).text
+
+
+def test_unlock_with_other_keys_says_that_the_key_was_released():
+    commands, _ = make()
+    commands.handle("lock", ["dome", "dew"])
+    commands.handle("lock", ["dome", "operator"])
+    text = commands.handle("unlock", ["dome", "dew"]).text
+    assert "Could not" not in text
+    assert "dew released" in text and "still locked with key(s) operator" in text
 
 
 def test_errors_never_raise():

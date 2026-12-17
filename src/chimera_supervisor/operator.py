@@ -34,7 +34,7 @@ class SupervisorPort(Protocol):
 
     def lock_instrument(self, instrument: str, key: str) -> None: ...
 
-    def unlock_instrument(self, instrument: str, key: str) -> bool: ...
+    def unlock_instrument(self, instrument: str, key: str) -> list[str] | None: ...
 
     def reload_checklist(self) -> str: ...
 
@@ -132,11 +132,17 @@ class OperatorCommands:
             return Reply("Usage: /unlock <instrument> <key>")
         instrument, key = args
         try:
-            if self._supervisor.unlock_instrument(instrument, key):
-                return Reply(f"{instrument} unlocked (key {key} released).")
-            return Reply(f"{instrument} was not locked with key {key}.")
+            remaining = self._supervisor.unlock_instrument(instrument, key)
         except Exception as e:
             return Reply(f"Could not unlock {instrument}: {e}")
+        if remaining is None:
+            return Reply(f"{instrument} was not locked with key {key}.")
+        if remaining:
+            return Reply(
+                f"Key {key} released. {instrument} is still locked with "
+                f"key(s) {', '.join(remaining)}."
+            )
+        return Reply(f"{instrument} unlocked (key {key} released).")
 
     def _cmd_reload(self, args: list[str]) -> Reply:
         return Reply(self._supervisor.reload_checklist())

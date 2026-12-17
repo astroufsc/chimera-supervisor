@@ -123,9 +123,6 @@ checklist:
       - action: unlock
         instrument: site
         key: transparency
-      - action: set_flag
-        instrument: site
-        flag: ready
 
   unlock_dew:
     # unlockdew UnlockDew (the only automatic unlock in production)

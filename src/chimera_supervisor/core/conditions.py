@@ -28,8 +28,13 @@ from chimera_supervisor.core import weather
 from chimera_supervisor.core.context import Context, naive_utc
 from chimera_supervisor.core.durations import format_duration, parse_duration
 from chimera_supervisor.core.exceptions import ConfigError
-from chimera_supervisor.core.flags import InstrumentOperationFlag
+from chimera_supervisor.core.flags import (
+    ROLE_FLAGS,
+    STATE_CONDITIONS,
+    InstrumentOperationFlag,
+)
 from chimera_supervisor.core.parsing import (
+    as_bool,
     as_choice,
     as_float,
     as_int,
@@ -693,15 +698,142 @@ class RainCondition(Condition):
 
 
 # --------------------------------------------------------------------------
+# scheduler and robobs, as read in the snapshot
+# --------------------------------------------------------------------------
+
+#: the values of the chimera scheduler's State enum
+#: (chimera.controllers.scheduler.states.State)
+SCHEDULER_STATES = ("OFF", "START", "IDLE", "BUSY", "STOP", "STOPPING", "SHUTDOWN")
+
+
+@dataclass(frozen=True)
+class SchedulerCondition(Condition):
+    """``state:`` a scheduler state or a list of states; passes while the
+    first scheduler is in one of them."""
+
+    kind: ClassVar[str] = "scheduler"
+
+    states: tuple[str, ...]
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "SchedulerCondition":
+        label = "condition: scheduler"
+        check_keys(
+            cfg,
+            kind=label,
+            source=source,
+            allowed={"condition", "state"},
+            required={"state"},
+        )
+        raw = cfg["state"]
+        values = raw if isinstance(raw, list) else [raw]
+        if not values:
+            raise ConfigError(f"{label}: state: the list is empty", source=source)
+        states = []
+        for value in values:
+            # YAML reads a bare ``off`` as false
+            state = "OFF" if value is False else str(value).strip().upper()
+            if state not in SCHEDULER_STATES:
+                raise ConfigError(
+                    f"{label}: state: expected one of "
+                    f"{[s.lower() for s in SCHEDULER_STATES]}, got {value!r}",
+                    source=source,
+                )
+            states.append(state)
+        return cls(states=tuple(states))
+
+    def to_config(self) -> dict:
+        states = [state.lower() for state in self.states]
+        return {
+            "condition": self.kind,
+            "state": states[0] if len(states) == 1 else states,
+        }
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        value, error = _read(ctx, "schedulers", "state")
+        if error is not None:
+            return Result(None, f"scheduler state is unknown: {error}")
+        state = str(value).upper()
+        return Result(state in self.states, f"scheduler is {state}")
+
+
+@dataclass(frozen=True)
+class RobObsCondition(Condition):
+    """``running: true|false``, from ``is_running()`` of the first robobs."""
+
+    kind: ClassVar[str] = "robobs"
+
+    running: bool
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "RobObsCondition":
+        label = "condition: robobs"
+        check_keys(
+            cfg,
+            kind=label,
+            source=source,
+            allowed={"condition", "running"},
+            required={"running"},
+        )
+        return cls(
+            running=as_bool(cfg["running"], kind=label, key="running", source=source)
+        )
+
+    def to_config(self) -> dict:
+        return {"condition": self.kind, "running": self.running}
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        value, error = _read(ctx, "robobs", "running")
+        if error is not None:
+            return Result(None, f"robobs state is unknown: {error}")
+        running = bool(value)
+        return Result(
+            running == self.running,
+            f"robobs is {'running' if running else 'not running'}",
+        )
+
+
+# --------------------------------------------------------------------------
 # flags and operator interaction
 # --------------------------------------------------------------------------
+
+
+#: role flags that ``is:``/``is_not:`` may test for a lock key
+_KEY_TEST_FLAGS = ("site", "dome", "camera")
+
+
+def _check_role_flag_test(instrument: str, test: str, value: str, source: str) -> None:
+    """Refuse an ``is:``/``is_not:`` test of a role flag that would test a
+    state, and name the condition to use instead."""
+    use = STATE_CONDITIONS.get(instrument)
+    if instrument not in _KEY_TEST_FLAGS:
+        raise ConfigError(
+            f"condition: flag: the {instrument} flag holds no state, so it "
+            f"has no {test}: test; use {use} for its state, or "
+            "locked_with_key: for a lock key",
+            source=source,
+        )
+    if value not in ("ready", "lock"):
+        hint = f"; use {use} for its state" if use else ""
+        raise ConfigError(
+            f"condition: flag: the {instrument} flag holds only lock keys, so "
+            f"{test}: takes only ready (no key held) or lock (a key held), "
+            f"got {value!r}{hint}",
+            source=source,
+        )
 
 
 @dataclass(frozen=True)
 class FlagCondition(Condition):
     """Instrument operation flag test: ``is:``/``is_not:`` a flag name,
     ``locked_with_key:``/``not_locked_with_key:`` a lock key, or
-    ``locked_with_any:`` a list of lock keys, of which at least one is held."""
+    ``locked_with_any:`` a list of lock keys, of which at least one is held.
+
+    A role flag holds only lock keys.  On ``site``, ``dome`` and ``camera``,
+    ``is:``/``is_not:`` take only ``ready`` (no key held) and ``lock`` (a
+    key held).  On the other role flags they are refused: the condition on
+    the live state of the instrument replaces them.
+    """
 
     kind: ClassVar[str] = "flag"
 
@@ -755,6 +887,8 @@ class FlagCondition(Condition):
         instrument = as_str(
             cfg["instrument"], kind="condition: flag", key="instrument", source=source
         )
+        if test in ("is", "is_not") and instrument in ROLE_FLAGS:
+            _check_role_flag_test(instrument, test, value, source)
         return cls(instrument=instrument, test=test, value=value)
 
     def to_config(self) -> dict:

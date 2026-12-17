@@ -14,31 +14,33 @@ def run(cfg, ctx):
     parse_action(cfg, "test").execute(ctx)
 
 
-def ready_site(ctx):
-    ctx.flags.set_flag("site", Flag.READY)
-
-
-def test_dome_open_slit_requires_permission():
+@pytest.mark.parametrize("instrument", ["dome", "site"])
+def test_dome_open_slit_is_refused_while_a_key_is_held(instrument):
     ctx = make_context()
-    # site UNSET -> can_open is False
+    ctx.flags.lock(instrument, "operator")
     with pytest.raises(ActionError):
         run({"action": "dome", "do": "open_slit"}, ctx)
     assert not ctx.domes[0].slit_open
 
-    ready_site(ctx)
-    ctx.flags.set_flag("dome", Flag.READY)
+    ctx.flags.unlock(instrument, "operator")
     run({"action": "dome", "do": "open_slit"}, ctx)
     assert ctx.domes[0].slit_open
-    assert ctx.flags.get_flag("dome") == Flag.OPERATING
+
+
+def test_dome_opens_with_a_new_state_database():
+    # no key held: the site and the dome are ready, with no flag to set first
+    ctx = make_context()
+    run({"action": "dome", "do": "open_slit"}, ctx)
+    assert ctx.domes[0].slit_open
 
 
 def test_dome_close_slit_always_closes():
     ctx = make_context()
     ctx.domes[0].slit_open = True
-    ctx.flags.set_flag("dome", Flag.OPERATING)
+    ctx.flags.lock("dome", "rain")
     run({"action": "dome", "do": "close_slit"}, ctx)
     assert not ctx.domes[0].slit_open
-    assert ctx.flags.get_flag("dome") == Flag.READY
+    assert ctx.flags.active_keys("dome") == ["rain"]
 
 
 def test_dome_close_slit_skipped_when_closed():
@@ -78,36 +80,34 @@ def test_dome_slew_opposes_sun():
     assert isinstance(ctx.domes[0].azimuth, float)
 
 
-def test_telescope_park_sets_close_flag():
+def test_telescope_park():
     ctx = make_context()
     ctx.telescopes[0].parked = False
     run({"action": "telescope", "do": "park"}, ctx)
     assert ctx.telescopes[0].parked
-    assert ctx.flags.get_flag("telescope") == Flag.CLOSE
 
 
-def test_telescope_unpark_refuses_error_flag():
+def test_a_failed_telescope_action_does_not_block_the_next_unpark():
     ctx = make_context()
-    ctx.flags.set_flag("telescope", Flag.ERROR)
-    with pytest.raises(ActionError):
-        run({"action": "telescope", "do": "unpark"}, ctx)
-    assert ctx.telescopes[0].parked
+    telescope = ctx.telescopes[0]
 
+    def fail():
+        raise TimeoutError("no answer")
 
-def test_telescope_unpark():
-    ctx = make_context()
-    ctx.flags.set_flag("telescope", Flag.CLOSE)
+    telescope.park = fail
+    with pytest.raises(ActionError, match="could not park"):
+        run({"action": "telescope", "do": "park"}, ctx)
+
     run({"action": "telescope", "do": "unpark"}, ctx)
-    assert not ctx.telescopes[0].parked
-    assert ctx.flags.get_flag("telescope") == Flag.READY
+    assert not telescope.parked
 
 
-def test_telescope_open_cover_requires_permission():
+def test_telescope_open_cover_is_refused_while_the_site_holds_a_key():
     ctx = make_context()
+    ctx.flags.lock("site", "rain")
     with pytest.raises(ActionError):
         run({"action": "telescope", "do": "open_cover"}, ctx)
-    ready_site(ctx)
-    ctx.flags.set_flag("telescope", Flag.READY)
+    ctx.flags.unlock("site", "rain")
     run({"action": "telescope", "do": "open_cover"}, ctx)
     assert ctx.telescopes[0].cover_open
 
@@ -136,10 +136,10 @@ def test_lamp_on_off():
 
 def test_set_flag_by_name_and_legacy_int():
     ctx = make_context()
-    run({"action": "set_flag", "instrument": "site", "flag": "ready"}, ctx)
-    assert ctx.flags.get_flag("site") == Flag.READY
-    run({"action": "set_flag", "instrument": "site", "flag": 3}, ctx)
-    assert ctx.flags.get_flag("site") == Flag.CLOSE
+    run({"action": "set_flag", "instrument": "SkyFlat", "flag": "ready"}, ctx)
+    assert ctx.flags.get_flag("SkyFlat") == Flag.READY
+    run({"action": "set_flag", "instrument": "SkyFlat", "flag": 3}, ctx)
+    assert ctx.flags.get_flag("SkyFlat") == Flag.CLOSE
 
 
 def test_lock_unlock_round_trip():
@@ -147,7 +147,7 @@ def test_lock_unlock_round_trip():
     run({"action": "lock", "instrument": "dome", "key": "dew"}, ctx)
     assert ctx.flags.has_key("dome", "dew")
     run({"action": "unlock", "instrument": "dome", "key": "dew"}, ctx)
-    assert ctx.flags.get_flag("dome") == Flag.CLOSE
+    assert ctx.flags.get_flag("dome") == Flag.READY
 
 
 def test_unlock_with_remaining_keys_does_not_raise():
@@ -157,6 +157,9 @@ def test_unlock_with_remaining_keys_does_not_raise():
     # partial release is not an ActionError (legacy tolerated it)
     run({"action": "unlock", "instrument": "dome", "key": "dew"}, ctx)
     assert ctx.flags.get_flag("dome") == Flag.LOCK
+    assert ctx.notifier.messages[-1] == (
+        "dome: released key 'dew', still locked with key(s) ['operator']"
+    )
 
 
 def test_notify_and_send_photo():
@@ -335,7 +338,6 @@ def test_scheduler_start_stop():
     ctx = make_context()
     run({"action": "scheduler", "do": "start"}, ctx)
     assert ctx.schedulers[0].calls == ["start"]
-    assert ctx.flags.get_flag("scheduler") == Flag.OPERATING
     run({"action": "scheduler", "do": "stop"}, ctx)
     assert ctx.schedulers[0].calls == ["start", "stop"]
 
@@ -344,32 +346,17 @@ def test_robobs_start_wakes_it():
     ctx = make_context()
     run({"action": "robobs", "do": "start"}, ctx)
     assert ctx.robobs[0].calls == ["start", "wake"]
-    assert ctx.flags.get_flag("robobs") == Flag.OPERATING
     run({"action": "robobs", "do": "stop"}, ctx)
     assert ctx.robobs[0].calls[-1] == "stop"
-    assert ctx.flags.get_flag("robobs") == Flag.READY
 
 
 def test_stop_all_stops_everything_despite_errors():
     ctx = make_context()
     ctx.telescopes[0].tracking = True
-    ctx.flags.lock("scheduler", "x")  # makes set_flag(scheduler) fail
     run({"action": "stop_all"}, ctx)
     assert ctx.robobs[0].calls == ["stop"]
     assert ctx.schedulers[0].calls == ["stop"]
     assert not ctx.telescopes[0].tracking
-
-
-def test_stop_all_marks_robobs_ready():
-    """stop_all must reset the robobs flag like the plain stop action does.
-    Left at "operating" after an operator_lock it blocked make_queue and
-    start_robobs for the whole next day (2026-07-23: no plan until the flag
-    was cleared by hand 25 minutes before the window closed)."""
-    ctx = make_context()
-    ctx.flags.set_flag("robobs", Flag.OPERATING)
-    run({"action": "stop_all"}, ctx)
-    assert ctx.robobs[0].calls == ["stop"]
-    assert ctx.flags.get_flag("robobs") == Flag.READY
 
 
 def test_ask_operator_action_broadcasts_answer():
@@ -405,7 +392,6 @@ def test_robobs_start_refuses_while_dome_locked():
     ctx.flags.lock("dome", "operator")
     run({"action": "robobs", "do": "start"}, ctx)
     assert ctx.robobs[0].calls == [], "robobs started against a locked dome"
-    assert ctx.flags.get_flag("robobs") != Flag.OPERATING
     assert any("NOT starting robobs" in m for m in ctx.notifier.messages)
 
     # site lock refuses too
@@ -421,10 +407,8 @@ def test_robobs_start_refuses_while_dome_locked():
 
 
 def test_stop_all_keeps_going_after_a_failing_robobs():
-    """The docstring promises "it always tries every step", but one `try`
-    around each LOOP meant the first failure skipped the rest of it — and
-    with it the robobs flag reset, reintroducing the stranded-'operating'
-    bug that reset was added to fix."""
+    """The docstring promises "it always tries every step": one robobs that
+    raises does not skip the others."""
 
     class BrokenRobobs:
         def stop(self):
@@ -433,29 +417,22 @@ def test_stop_all_keeps_going_after_a_failing_robobs():
     ctx = make_context()
     good = ctx.robobs[0]
     ctx.robobs = [BrokenRobobs(), good]
-    ctx.flags.set_flag("robobs", Flag.OPERATING)
 
     run({"action": "stop_all"}, ctx)  # never raises
 
     assert "stop" in good.calls  # the second controller was still stopped
-    assert ctx.flags.get_flag("robobs") == Flag.READY
 
 
-def test_robobs_stop_sets_the_flag_only_after_a_successful_stop():
-    """Setting READY first left the board claiming READY with robobs still
-    running — the mirror image of the stranded-'operating' bug."""
-
+def test_a_failed_robobs_stop_raises():
     class BrokenRobobs:
         def stop(self):
             raise RuntimeError("proxy is wedged")
 
     ctx = make_context()
     ctx.robobs = [BrokenRobobs()]
-    ctx.flags.set_flag("robobs", Flag.OPERATING)
 
     with pytest.raises(ActionError, match="could not stop robobs"):
         run({"action": "robobs", "do": "stop"}, ctx)
-    assert ctx.flags.get_flag("robobs") == Flag.OPERATING
 
 
 def test_run_script_accepts_a_command_on_path():

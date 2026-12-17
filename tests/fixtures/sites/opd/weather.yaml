@@ -54,15 +54,6 @@ checklist:
     - action: unlock
       instrument: site
       key: rain
-    - action: set_flag
-      instrument: site
-      flag: ready
-    - action: set_flag
-      instrument: dome
-      flag: ready
-    - action: set_flag
-      instrument: scheduler
-      flag: ready
   close_on_humidity:
     description: Humidity above 98% with the dome open -> close and lock (key humidity)
     safety: true
@@ -124,9 +115,6 @@ checklist:
     - action: unlock
       instrument: dome
       key: humidity
-    - action: set_flag
-      instrument: dome
-      flag: ready
   close_on_wind:
     description: Wind above 16 m/s -> close everything and lock (key wind)
     safety: true
@@ -168,9 +156,6 @@ checklist:
     - action: unlock
       instrument: dome
       key: wind
-    - action: set_flag
-      instrument: dome
-      flag: ready
   transparency_lock_day:
     description: Transparency below 35% while closed -> lock the site
     safety: true
@@ -202,12 +187,6 @@ checklist:
     - action: unlock
       instrument: site
       key: transparency
-    - action: set_flag
-      instrument: site
-      flag: ready
-    - action: set_flag
-      instrument: dome
-      flag: ready
   transparency_lock_night:
     description: Transparency below 35% with the dome open -> stop and lock the site
     safety: true
@@ -250,12 +229,6 @@ checklist:
     - action: unlock
       instrument: site
       key: transparency
-    - action: set_flag
-      instrument: site
-      flag: ready
-    - action: set_flag
-      instrument: scheduler
-      flag: ready
     - action: telescope
       do: unpark
     - action: dome

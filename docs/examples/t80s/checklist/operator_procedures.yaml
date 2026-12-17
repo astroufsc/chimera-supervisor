@@ -57,14 +57,11 @@ checklist:
 
   operator_unlock:
     # operatorLock OperatorUnLock
-    description: Release the operator key and mark the dome ready (manual)
+    description: Release the operator key (manual)
     responses:
       - action: unlock
         instrument: dome
         key: operator
-      - action: set_flag
-        instrument: dome
-        flag: ready
 
   oppose_sun:
     # openatsunset OpposeSun

@@ -70,9 +70,14 @@ checklist:
       offset: 48m
     - condition: dome
       slit: open
-    - condition: flag
-      instrument: scheduler
-      is_not: operating
+    - condition: scheduler
+      state:
+      - 'off'
+      - start
+      - idle
+      - stop
+      - stopping
+      - shutdown
     responses:
     - action: robobs
       do: stop
@@ -182,9 +187,8 @@ checklist:
       offset: 27m
     - condition: dome
       slit: open
-    - condition: flag
-      instrument: scheduler
-      is: operating
+    - condition: robobs
+      running: true
     responses:
     - action: robobs
       do: stop
@@ -443,9 +447,6 @@ checklist:
     - action: unlock
       instrument: dome
       key: operator
-    - action: set_flag
-      instrument: dome
-      flag: ready
   CloseOnWind_3:
     description: manager_checklist.db list id 180
     safety: true
@@ -499,12 +500,6 @@ checklist:
       question: Open telescope and start RoboObs?
       timeout: 2m
     responses:
-    - action: set_flag
-      instrument: site
-      flag: ready
-    - action: set_flag
-      instrument: scheduler
-      flag: ready
     - action: telescope
       do: unpark
     - action: dome
@@ -535,9 +530,6 @@ checklist:
     - action: unlock
       instrument: site
       key: transparency
-    - action: set_flag
-      instrument: site
-      flag: ready
     - action: send_photo
       url: /path/to/AllSkyCurrentImage.JPG
   SendObsPlan:
@@ -672,18 +664,6 @@ checklist:
     - action: set_flag
       instrument: weatherstations_03
       flag: close
-  CheckTelescopeParked:
-    description: manager_checklist.db list id 196
-    conditions:
-    - condition: telescope
-      state: parked
-    - condition: flag
-      instrument: telescope
-      is_not: close
-    responses:
-    - action: set_flag
-      instrument: telescope
-      flag: close
   LockDomeOnSunrise:
     description: manager_checklist.db list id 197
     safety: true
@@ -748,9 +728,14 @@ checklist:
       offset: 12m
     - condition: dome
       slit: open
-    - condition: flag
-      instrument: scheduler
-      is_not: operating
+    - condition: scheduler
+      state:
+      - 'off'
+      - start
+      - idle
+      - stop
+      - stopping
+      - shutdown
     - condition: flag
       instrument: SkyFlat
       is: ready
@@ -784,19 +769,10 @@ checklist:
       is_not: lock
     responses:
     - action: set_flag
-      instrument: site
-      flag: ready
-    - action: set_flag
-      instrument: scheduler
-      flag: ready
-    - action: set_flag
       instrument: SkyFlat
       flag: ready
     - action: telescope
       do: unpark
-    - action: set_flag
-      instrument: dome
-      flag: ready
     - action: dome
       do: open_slit
     - action: dome
@@ -896,9 +872,8 @@ checklist:
       offset: 36m
     - condition: dome
       slit: open
-    - condition: flag
-      instrument: scheduler
-      is: operating
+    - condition: scheduler
+      state: busy
     responses:
     - action: stop_all
   OpenDomeFlapAtNightStart:
