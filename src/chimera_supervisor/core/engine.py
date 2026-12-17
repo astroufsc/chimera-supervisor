@@ -34,10 +34,29 @@ RETRY_CYCLES = (1, 2, 4, 8)
 #: the longest wait between two tries, whatever the cycle period
 RETRY_MAX_WAIT = datetime.timedelta(minutes=10)
 
-#: the responses that an engine with a ``hand_off`` runs itself; it hands
-#: the other responses of an item (photos, scripts, fans, ...) to
-#: ``hand_off``, because they can take long
-SAFETY_RESPONSES = frozenset({"dome", "telescope", "stop_all", "lock", "notify"})
+#: the responses that an engine with a ``hand_off`` runs itself, by kind:
+#: every response of the kind (None), or only those with one of the ``do:``
+#: values.  It hands the other responses of an item (photos, scripts, fans,
+#: starts, ...) to ``hand_off``, because they can take long.
+SAFETY_RESPONSES: dict[str, frozenset[str] | None] = {
+    "dome": None,
+    "telescope": None,
+    "lock": None,
+    "notify": None,
+    "robobs": frozenset({"stop"}),
+    "scheduler": frozenset({"stop"}),
+    "camera": frozenset({"abort_exposure"}),
+}
+
+
+def is_safety_response(response: Action) -> bool:
+    """Whether an engine with a ``hand_off`` runs ``response`` itself (see
+    SAFETY_RESPONSES)."""
+    if response.kind not in SAFETY_RESPONSES:
+        return False
+    dos = SAFETY_RESPONSES[response.kind]
+    return dos is None or getattr(response, "do", None) in dos
+
 
 #: seconds added to the own ``timeout`` of a response (``run_script``,
 #: ``ask_operator``) to give its deadline, when that is longer than the
@@ -357,8 +376,8 @@ class Engine:
             responses = item.responses
         later: list[Action] = []
         if self.hand_off is not None:
-            later = [r for r in responses if r.kind not in SAFETY_RESPONSES]
-            responses = [r for r in responses if r.kind in SAFETY_RESPONSES]
+            later = [r for r in responses if not is_safety_response(r)]
+            responses = [r for r in responses if is_safety_response(r)]
         all_ok = True
         for response in responses:
             self._notify(self.observer.response_begin, item, response)

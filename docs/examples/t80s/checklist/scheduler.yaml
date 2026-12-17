@@ -42,7 +42,8 @@ checklist:
       - condition: scheduler
         state: [start, idle, busy]
     responses:
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
 
   take_sky_flats_end:
     # stopshedendofnight TakeSkyFlatsEnd (robobs stop dropped)
@@ -75,4 +76,5 @@ checklist:
     responses:
       - action: notify
         message: Scheduler in ERROR - stopping everything.
-      - action: stop_all
+      - action: procedure
+        item: stop_observing

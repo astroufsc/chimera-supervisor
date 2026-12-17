@@ -299,8 +299,6 @@ def convert_response(cfg: dict, warnings: list[str]) -> dict:
         return {"action": "robobs", "do": "start"}
     if kind == "STOPROBOBS":
         return {"action": "robobs", "do": "stop"}
-    if kind == "STOPALL":
-        return {"action": "stop_all"}
 
     if kind == "QUESTION":
         return {
@@ -310,6 +308,28 @@ def convert_response(cfg: dict, warnings: list[str]) -> dict:
         }
 
     raise LegacyConversionError(f"unknown legacy response type {cfg.get('type')!r}")
+
+
+#: the responses that a legacy StopAll becomes, one for each instrument
+#: that it stops, and the abort of the exposure
+STOP_ALL = (
+    {"action": "robobs", "do": "stop"},
+    {"action": "scheduler", "do": "stop"},
+    {"action": "telescope", "do": "stop_tracking"},
+    {"action": "camera", "do": "abort_exposure"},
+)
+
+
+def convert_responses(cfgs: list, warnings: list[str]) -> list[dict]:
+    """Legacy ``responses:`` entries → new ``responses:`` entries.  A
+    StopAll becomes the responses of STOP_ALL."""
+    out: list[dict] = []
+    for cfg in cfgs:
+        if str(cfg.get("type", "")).strip().upper() == "STOPALL":
+            out.extend(dict(response) for response in STOP_ALL)
+        else:
+            out.append(convert_response(cfg, warnings))
+    return out
 
 
 _LEGACY_ITEM_KEYS = {"name", "eager", "eager_response", "active", "comment", "check", "responses"}
@@ -339,7 +359,7 @@ def convert_item(cfg: dict, source: str, warnings: list[str]) -> tuple[str, dict
 
     try:
         conditions = [convert_check(c, warnings) for c in cfg.get("check") or []]
-        responses = [convert_response(r, warnings) for r in cfg.get("responses") or []]
+        responses = convert_responses(cfg.get("responses") or [], warnings)
     except LegacyConversionError as e:
         raise LegacyConversionError(str(e), source=where) from None
 

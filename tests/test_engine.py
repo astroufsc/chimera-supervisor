@@ -16,7 +16,9 @@ from .fakes import make_context
 def make_engine(document, ctx=None):
     ctx = ctx or make_context()
     engine = Engine(ctx=ctx, store=ctx.flags)
-    engine.load(checklist.parse_document(yaml.safe_load(document), "test"))
+    items = checklist.parse_document(yaml.safe_load(document), "test")
+    checklist.call_groups(items)
+    engine.load(items)
     return engine, ctx
 
 
@@ -258,7 +260,9 @@ def test_a_cycle_runs_the_safety_items_first_whatever_their_file(tmp_path):
 
 
 def test_run_action_unknown_item():
-    engine, _ = make_engine("x:\n  responses:\n    - action: stop_all\n")
+    engine, _ = make_engine(
+        "x:\n  responses:\n    - action: notify\n      message: x\n"
+    )
     assert engine.run_action("nope") is False
 
 
@@ -754,6 +758,59 @@ def test_a_hand_off_takes_the_responses_that_can_take_long():
     assert ctx.notifier.messages[-1] == "closed"
     assert ctx.notifier.photos == []
     assert handed == [("close", ["run_script", "send_photo"])]
+
+
+SAFETY_STOP_FROM_A_GROUP = """
+stop_and_restart:
+  responses:
+    - action: robobs
+      do: stop
+    - action: robobs
+      do: start
+    - action: scheduler
+      do: stop
+    - action: scheduler
+      do: start
+    - action: camera
+      do: abort_exposure
+    - action: fan
+      do: switch_off
+      fan: /Fan/0
+close:
+  safety: true
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: procedure
+      item: stop_and_restart
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: wind
+"""
+
+
+def test_a_hand_off_takes_the_responses_by_kind_and_do():
+    """The stops run on the safety loop, also when they come from a group,
+    and the starts and the fans go to the main loop."""
+    engine, ctx = make_engine(SAFETY_STOP_FROM_A_GROUP)
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(
+        [(r.kind, r.do) for r in responses]
+    )
+    ctx.domes[0].slit_open = True
+    ctx.cameras[0].exposing = True
+    engine.run_cycle()
+    assert ctx.robobs[0].calls == ["stop"]
+    assert ctx.schedulers[0].calls == ["stop"]
+    assert ctx.cameras[0].calls == ["abort_exposure"]
+    assert ctx.domes[0].calls == ["close_slit"]
+    assert ctx.flags.has_key("dome", "wind")
+    assert handed == [
+        [("robobs", "start"), ("scheduler", "start"), ("fan", "switch_off")]
+    ]
 
 
 def test_nothing_is_handed_off_after_an_abort():

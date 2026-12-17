@@ -11,7 +11,7 @@ Offline commands (no running chimera needed):
 
 Online commands (talk to a running Supervisor controller):
 
-    chimera-supervisor info | items | run <item> | reload | wakeup
+    chimera-supervisor info | items [<item>...] | run <item> | reload | wakeup
     chimera-supervisor lock <instrument> <key> | unlock <instrument> <key>
     chimera-supervisor start | stop
 """
@@ -31,6 +31,18 @@ EXAMPLE = """\
 # Conditions are ANDed; for OR write two items. Items without conditions are
 # manual procedures ("/run" or CLI run). See docs/configuration.rst.
 checklist:
+  stop_observing:                 # a group: no conditions, called by name
+    menu: false                   # off the operator's /list menu
+    responses:
+      - action: robobs
+        do: stop
+      - action: scheduler
+        do: stop                  # fails if a scheduler still runs after it
+      - action: telescope
+        do: stop_tracking
+      - action: camera
+        do: abort_exposure
+
   close_on_dew:
     description: Close everything when close to condensation
     conditions:
@@ -39,7 +51,8 @@ checklist:
       - condition: dew_gap        # ambient temperature minus dew point
         below: 4                  # degrees Celsius
     responses:
-      - action: stop_all
+      - action: procedure         # the responses of the group, copied here
+        item: stop_observing
       - action: telescope
         do: close_cover
       - action: dome
@@ -94,7 +107,8 @@ checklist:
 
   park_telescope:                 # manual procedure (no conditions)
     responses:
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: telescope
         do: close_cover
       - action: dome
@@ -113,6 +127,9 @@ def cmd_validate(args) -> int:
     # directory -> the files in it with a safety section: the supervisor
     # loads one directory, and only one of its files may have the section
     sections: dict[pathlib.Path, list[pathlib.Path]] = {}
+    # directory -> its items and its sections: an item can call a group of
+    # another file of its directory
+    loaded: dict[pathlib.Path, tuple[list, list]] = {}
     paths: list[pathlib.Path] = []
     for target in args.paths:
         path = pathlib.Path(target)
@@ -143,9 +160,12 @@ def cmd_validate(args) -> int:
                 section = rules.read_section(doc, str(path))
                 safety = sum(1 for item in items if item.safety)
                 note = f"{len(items)} item(s), {safety} safety"
+                found = loaded.setdefault(path.parent.resolve(), ([], []))
+                found[0].extend(items)
                 if section is not None:
                     note += f", safety section of {len(section.reasons)} reason(s)"
                     sections.setdefault(path.parent.resolve(), []).append(path)
+                    found[1].append(section)
             print(f"OK    {path}: {note}")
         except ConfigError as e:
             print(f"FAIL  {path}: {e}")
@@ -159,9 +179,44 @@ def cmd_validate(args) -> int:
             )
             failures += 1
 
+    for items, found in loaded.values():
+        try:
+            checklist.call_groups(items)
+            for section in found:
+                checklist.check_section(section, items)
+        except ConfigError as e:
+            print(f"FAIL  {e}")
+            failures += 1
+            continue
+        for line in _group_lines(items, found):
+            print(line)
+
     if failures:
         print(f"\n{failures} file(s) failed validation")
     return 1 if failures else 0
+
+
+def _group_lines(items: list, sections: list) -> list[str]:
+    """Each group of ``items``, with who calls it and the responses that it
+    copies into them."""
+    callers: dict[str, list[str]] = {}
+    for item in items:
+        for name in item.calls:
+            if item.name not in callers.setdefault(name, []):
+                callers[name].append(item.name)
+    for section in sections:
+        for key in ("stop", "close"):
+            name = getattr(section, key)
+            if name is not None:
+                callers.setdefault(name, []).append(f"the safety section's {key}")
+    by_name = {item.name: item for item in items}
+    lines = []
+    for name, by in callers.items():
+        lines.append(f"      group {name}, called by: {', '.join(by)}")
+        lines.extend(
+            f"        {line}" for line in checklist.response_lines(by_name[name])
+        )
+    return lines
 
 
 def cmd_migrate(args) -> int:
@@ -247,6 +302,8 @@ def cmd_info(args) -> int:
 
 def cmd_items(args) -> int:
     def call(proxy):
+        if args.items:
+            return _print_responses(proxy, args.items)
         manual = set(proxy.manual_items())
         safety = set(proxy.safety_items())
         for name in proxy.items():
@@ -255,6 +312,22 @@ def cmd_items(args) -> int:
             print(f"{name}{marks}")
 
     return _online(args, call)
+
+
+def _print_responses(proxy, names: list[str]) -> int:
+    """The responses of each item of ``names``, with the responses that
+    each group call copies into it."""
+    status = 0
+    for name in names:
+        lines = proxy.item_responses(name)
+        if lines is None:
+            print(f"{name}: no such item")
+            status = 1
+            continue
+        print(f"{name}:")
+        for line in lines:
+            print(f"  {line}")
+    return status
 
 
 def cmd_run(args) -> int:
@@ -358,9 +431,19 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("example", help="print an example checklist file")
     p.set_defaults(func=cmd_example)
 
+    p = sub.add_parser(
+        "items", help="list loaded checklist items, or the responses of some"
+    )
+    p.add_argument(
+        "items",
+        nargs="*",
+        metavar="item",
+        help="print the responses of this item, with those of the groups it calls",
+    )
+    p.set_defaults(func=cmd_items)
+
     for name, func, doc in (
         ("info", cmd_info, "instrument flags and lock keys"),
-        ("items", cmd_items, "list loaded checklist items"),
         ("reload", cmd_reload, "reload checklist files"),
         ("start", cmd_start, "resume automatic checklist runs"),
         ("stop", cmd_stop, "pause automatic checklist runs"),

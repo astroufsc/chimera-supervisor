@@ -98,7 +98,8 @@ checklist:
         after: sunrise
         offset: 6m
     responses:
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: fan
         do: switch_on
         fan: /FakeFan/fake

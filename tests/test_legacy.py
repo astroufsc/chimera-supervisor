@@ -260,7 +260,17 @@ def test_misc_responses():
     }
     assert convert_response({"type": "StartRobObs"}) == {"action": "robobs", "do": "start"}
     assert convert_response({"type": "StopScheduler"}) == {"action": "scheduler", "do": "stop"}
-    assert convert_response({"type": "StopAll"}) == {"action": "stop_all"}
+
+
+def test_stop_all_becomes_a_response_for_each_instrument():
+    responses = legacy.convert_responses([{"type": "StopAll"}, {"type": "StopRobObs"}], [])
+    assert responses == [
+        {"action": "robobs", "do": "stop"},
+        {"action": "scheduler", "do": "stop"},
+        {"action": "telescope", "do": "stop_tracking"},
+        {"action": "camera", "do": "abort_exposure"},
+        {"action": "robobs", "do": "stop"},
+    ]
 
 
 def test_unknown_types_raise():
@@ -346,7 +356,12 @@ def test_every_t80s_file_converts_and_reparses(path):
     assert len(items) == len(original)
     for item, old in zip(items, original):
         assert len(item.conditions) == len(old.get("check") or [])
-        assert len(item.responses) == len(old.get("responses") or [])
+        # a StopAll becomes one response for each instrument that it stops
+        expected = sum(
+            len(legacy.STOP_ALL) if str(r.get("type", "")).upper() == "STOPALL" else 1
+            for r in old.get("responses") or []
+        )
+        assert len(item.responses) == expected
 
     # migrated output must round-trip through the new parser
     dumped = checklist.dump_items(items)

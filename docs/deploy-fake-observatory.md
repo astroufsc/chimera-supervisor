@@ -155,11 +155,22 @@ config).
 ### 3.2 The soak checklist — `~/chimera-test/checklist/soak.yaml`
 
 This exercises time conditions (real ephemeris), flag logic, guarded
-open/close, fans, weather thresholds with `for:` timers, locks, and a
-manual procedure:
+open/close, fans, weather thresholds with `for:` timers, locks, a response
+group and a manual procedure:
 
 ```yaml
 checklist:
+  stop_observing:
+    description: Soak test - the response group that stops the observing
+    menu: false
+    responses:
+      - action: scheduler
+        do: stop
+      - action: telescope
+        do: stop_tracking
+      - action: camera
+        do: abort_exposure
+
   open_at_sunset:
     description: Soak test - open the fake dome in the evening
     on_error: abort
@@ -196,7 +207,8 @@ checklist:
       - condition: dome
         slit: open
     responses:
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: dome
         do: close_slit
       - action: fan
@@ -215,7 +227,8 @@ checklist:
       - condition: humidity
         above: 85
     responses:
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: dome
         do: close_slit
       - action: lock
@@ -239,7 +252,8 @@ checklist:
   park_now:
     description: Manual procedure for operators
     responses:
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: dome
         do: close_slit
       - action: telescope
@@ -256,7 +270,11 @@ Validate before running — typos are hard errors by design:
 ```bash
 cd ~/chimera-test
 .venv/bin/chimera-supervisor validate checklist/
-# OK    checklist/soak.yaml: 5 item(s)
+# OK    checklist/soak.yaml: 6 item(s), 0 safety
+#       group stop_observing, called by: close_at_sunrise, close_on_humidity, park_now
+#         {action: scheduler, do: stop}
+#         {action: telescope, do: stop_tracking}
+#         {action: camera, do: abort_exposure}
 ```
 
 ## 4. First run, by hand
@@ -271,6 +289,7 @@ from a second ssh session:
 ```bash
 cd ~/chimera-test
 .venv/bin/chimera-supervisor --port 7666 --supervisor /Supervisor/main items
+# stop_observing  [manual]
 # open_at_sunset
 # close_at_sunrise
 # close_on_humidity

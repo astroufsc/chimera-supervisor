@@ -6,6 +6,7 @@ import argparse
 import pytest
 
 from chimera_supervisor.cli import supervisor as cli
+from chimera_supervisor.core import checklist
 from chimera_supervisor.persistence.state import StateStore
 
 
@@ -67,3 +68,55 @@ park:
     )
     assert cli.main(["validate", str(path)]) == 0
     assert "2 item(s), 1 safety" in capsys.readouterr().out
+
+
+CALLER = """
+stop_observing:
+  menu: false
+  responses:
+    - action: robobs
+      do: stop
+    - action: scheduler
+      do: stop
+close_on_rain:
+  conditions:
+    - condition: rain
+  responses:
+    - action: procedure
+      item: stop_observing
+    - action: dome
+      do: close_slit
+"""
+
+
+class _ItemsProxy:
+    """The controller's item_responses, over loaded items."""
+
+    def __init__(self, items):
+        self.items = {item.name: item for item in items}
+
+    def item_responses(self, name):
+        item = self.items.get(name)
+        return None if item is None else checklist.response_lines(item)
+
+
+def test_items_shows_the_responses_that_a_group_call_copies(
+    tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "close.yaml"
+    path.write_text(CALLER)
+    proxy = _ItemsProxy(checklist.load_file(path))
+    monkeypatch.setattr(cli, "_proxy", lambda args: (None, proxy))
+
+    assert cli.main(["items", "close_on_rain", "stop_observing", "park"]) == 1
+    assert capsys.readouterr().out == (
+        "close_on_rain:\n"
+        "  {action: procedure, item: stop_observing}\n"
+        "    {action: robobs, do: stop}\n"
+        "    {action: scheduler, do: stop}\n"
+        "  {action: dome, do: close_slit}\n"
+        "stop_observing:\n"
+        "  {action: robobs, do: stop}\n"
+        "  {action: scheduler, do: stop}\n"
+        "park: no such item\n"
+    )
