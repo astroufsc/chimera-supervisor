@@ -59,7 +59,7 @@ def test_hidden_items_are_off_the_menu_but_still_runnable():
     commands, supervisor = make()
     menu = [value for _, value in commands.handle("list", []).buttons]
     assert "hidden_recovery" not in menu
-    assert "finished" in commands.handle("run", ["hidden_recovery"]).text
+    assert "started" in commands.handle("run", ["hidden_recovery"]).text
     assert supervisor.ran == ["hidden_recovery"]
 
 
@@ -67,14 +67,14 @@ def test_button_press_runs_item():
     commands, supervisor = make()
     reply = commands.handle_button("run:park_telescope")
     assert supervisor.ran == ["park_telescope"]
-    assert "finished" in reply.text
+    assert "started" in reply.text
 
 
 def test_run_command_checks_availability():
     commands, supervisor = make()
     assert "not available" in commands.handle("run", ["wibble"]).text
     assert "Usage" in commands.handle("run", []).text
-    assert "FAILED" in commands.handle("run", ["open_up"]).text
+    assert "could not be started" in commands.handle("run", ["open_up"]).text
     assert supervisor.ran == ["open_up"]
 
 
