@@ -24,6 +24,7 @@ from chimera.interfaces.telescope import TelescopeStatus
 
 from chimera_supervisor.core import checklist
 from chimera_supervisor.core.context import Context
+from chimera_supervisor.core.durations import format_duration
 from chimera_supervisor.core.engine import Engine, Observer
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
@@ -71,6 +72,17 @@ _PLURAL_FLAG_ROLES = ("weatherstations",)
 _VOLATILE_ROLES = ("scheduler", "robobs")
 
 
+def _by(who: str) -> str:
+    return f" by {who}" if who else ""
+
+
+def _since(when: datetime.datetime, now: datetime.datetime) -> str:
+    """``when`` as a UTC time and how long ago, to the minute."""
+    minutes = max(1, round((now - when).total_seconds() / 60))
+    ago = format_duration(datetime.timedelta(minutes=minutes))
+    return f"{when:%Y-%m-%d %H:%M} UTC ({ago} ago)"
+
+
 class Supervisor(ChimeraObject):
     __config__ = {
         "site": "/Site/0",
@@ -112,6 +124,11 @@ class Supervisor(ChimeraObject):
         # the cycle already holds it (same thread -> must be reentrant).
         self._cycle_lock = threading.RLock()
         self._worker: threading.Thread | None = None
+        # automation switched off by an operator: since when and by whom
+        # (stop_checklist for the whole checklist, deactivate per item).
+        # There is no time limit; /info shows how long it has been off.
+        self._stopped: tuple[datetime.datetime, str] | None = None
+        self._deactivated: dict[str, tuple[datetime.datetime, str]] = {}
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -383,6 +400,14 @@ class Supervisor(ChimeraObject):
         with self._cycle_lock:
             self.engine.ctx = self._build_context()
             self.engine.load(items)
+        if self._deactivated:
+            # the new items take their `active` setting from the files
+            names = ", ".join(sorted(self._deactivated))
+            self._deactivated.clear()
+            self._announce(
+                f"Checklist reloaded: {names} take their 'active' setting "
+                "from the files again."
+            )
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
             f"({len(self.engine.manual_items())} manual)"
@@ -438,27 +463,64 @@ class Supervisor(ChimeraObject):
     def menu_items(self) -> list[str]:
         return self.engine.menu_items()
 
-    def activate(self, name: str) -> bool:
+    @staticmethod
+    def _now() -> datetime.datetime:
+        return datetime.datetime.now(datetime.UTC)
+
+    def _announce(self, message: str) -> None:
+        """Log and broadcast a change that switches automation off or on."""
+        self.log.warning(message)
+        try:
+            self.notifier.broadcast(message)
+        except Exception:
+            self.log.exception("could not broadcast: %s", message)
+
+    def activate(self, name: str, by: str = "") -> bool:
         item = self.engine.item(name)
         if item is None:
             return False
         item.active = True
+        if name in self._deactivated:
+            since, _ = self._deactivated.pop(name)
+            self._announce(
+                f"Item {name!r} activated again{_by(by)}; it was deactivated "
+                f"since {_since(since, self._now())}."
+            )
         return True
 
-    def deactivate(self, name: str) -> bool:
+    def deactivate(self, name: str, by: str = "") -> bool:
         item = self.engine.item(name)
         if item is None:
             return False
         item.active = False
+        if name not in self._deactivated:
+            self._deactivated[name] = (self._now(), by)
+            self._announce(
+                f"Item {name!r} DEACTIVATED{_by(by)}: it does not run by itself "
+                "until it is activated or the checklist is reloaded."
+            )
         return True
 
-    def start_checklist(self) -> bool:
+    def start_checklist(self, by: str = "") -> bool:
         self._running = True
+        if self._stopped is not None:
+            since, _ = self._stopped
+            self._stopped = None
+            self._announce(
+                f"Checklist STARTED again{_by(by)}; it was stopped since "
+                f"{_since(since, self._now())}."
+            )
         return True
 
-    def stop_checklist(self) -> bool:
+    def stop_checklist(self, by: str = "") -> bool:
         self._running = False
         self.engine.abort()
+        if self._stopped is None:
+            self._stopped = (self._now(), by)
+            self._announce(
+                f"Checklist STOPPED{_by(by)}: no item runs by itself, the "
+                "safety items included, until 'chimera-supervisor start'."
+            )
         return True
 
     def wakeup(self) -> bool:
@@ -479,7 +541,15 @@ class Supervisor(ChimeraObject):
         return self.store.unlock(instrument, key)
 
     def status_summary(self) -> str:
-        lines = ["Instrument flags:"]
+        now = self._now()
+        if self._stopped is None:
+            lines = ["Checklist: running"]
+        else:
+            since, by = self._stopped
+            lines = [f"Checklist: STOPPED{_by(by)} since {_since(since, now)}"]
+        for name, (since, by) in sorted(self._deactivated.items()):
+            lines.append(f"- {name}: DEACTIVATED{_by(by)} since {_since(since, now)}")
+        lines.append("Instrument flags:")
         for instrument in self.store.instruments():
             flag = self.store.get_flag(instrument)
             keys = self.store.active_keys(instrument) if flag == Flag.LOCK else []
