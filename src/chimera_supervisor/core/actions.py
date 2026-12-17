@@ -16,6 +16,7 @@ engine can apply the item's ``on_error`` policy.
 """
 
 import abc
+import contextlib
 import datetime
 import logging
 import os
@@ -92,6 +93,27 @@ class Action(abc.ABC):
 def _broadcast(ctx: Context, message: str) -> None:
     if ctx.notifier is not None:
         ctx.notifier.broadcast(message)
+
+
+#: the dome and telescope commands that make the observatory safe: they go
+#: before the other waiting commands (core.commands.CommandLock)
+_URGENT = frozenset(
+    {"close_slit", "close_flap", "close_cover", "park", "stop_tracking"}
+)
+
+
+@contextlib.contextmanager
+def _command(ctx: Context, do: str):
+    """Hold the command lock of ``ctx`` for the dome or telescope command
+    ``do``."""
+    with ctx.commands.hold(urgent=do in _URGENT) as alone:
+        if not alone:
+            ctx.log.warning(
+                "%s: the command before it has not ended after %g s; it goes anyway",
+                do,
+                ctx.commands.timeout,
+            )
+        yield
 
 
 # --------------------------------------------------------------------------
@@ -189,6 +211,10 @@ class DomeAction(Action):
         return out
 
     def execute(self, ctx: Context) -> None:
+        with _command(ctx, self.do):
+            self._command_domes(ctx)
+
+    def _command_domes(self, ctx: Context) -> None:
         for dome in ctx.domes:
             if self.do == "open_slit":
                 _broadcast(ctx, "Opening dome slit...")
@@ -303,6 +329,10 @@ class TelescopeAction(Action):
         return out
 
     def execute(self, ctx: Context) -> None:
+        with _command(ctx, self.do):
+            self._command_telescopes(ctx)
+
+    def _command_telescopes(self, ctx: Context) -> None:
         for tel in ctx.telescopes:
             if self.do == "unpark":
                 try:
@@ -1117,14 +1147,15 @@ class StopAllAction(Action):
         if ctx.schedulers:
             _broadcast(ctx, "Scheduler stopped.")
 
-        for tel in ctx.telescopes:
-            try:
-                if tel.is_tracking():
-                    tel.stop_tracking()
-            except NotImplementedError:
-                pass
-            except Exception as e:
-                _broadcast(ctx, str(e))
+        with _command(ctx, "stop_tracking"):
+            for tel in ctx.telescopes:
+                try:
+                    if tel.is_tracking():
+                        tel.stop_tracking()
+                except NotImplementedError:
+                    pass
+                except Exception as e:
+                    _broadcast(ctx, str(e))
 
 
 @dataclass(frozen=True)
