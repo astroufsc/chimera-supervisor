@@ -92,7 +92,7 @@ def test_site_checklist_loads(site):
     per_file, automatic = EXPECTED[site]
     directory = SITES / site
 
-    items = load_directory(directory)
+    items = load_directory(directory).items
 
     counts = collections.Counter(pathlib.Path(item.source).name for item in items)
     assert dict(counts) == per_file
@@ -133,7 +133,7 @@ OPEN_DOME_KEYS = {
 
 @pytest.mark.parametrize("site", sorted(SAFETY))
 def test_site_safety_items(site):
-    items = load_directory(SITES / site)
+    items = load_directory(SITES / site).items
     assert sorted(item.name for item in items if item.safety) == SAFETY[site]
 
 
@@ -142,7 +142,7 @@ def close_while_locked(site, instrument, key):
     open and one key held; return whether the dome is open after it."""
     items = [
         item
-        for item in load_directory(SITES / site)
+        for item in load_directory(SITES / site).items
         if item.name.startswith("close_while_locked")
     ]
     ctx = make_context()

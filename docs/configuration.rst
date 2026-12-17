@@ -127,9 +127,9 @@ never delays them. Two controller keys set it:
   often, or at once when the cycle before it took longer.
 * ``safety_read_timeout`` (seconds, default 5): the bound on the reads of
   the safety snapshot. It reads the time, the domes and the weather
-  stations, and the telescopes, schedulers or robobs when a safety item has
-  a ``telescope``, ``scheduler`` or ``robobs`` condition. The flag
-  conditions read the state store.
+  stations, and the telescopes, schedulers or robobs when a safety item, or
+  the ``open:`` key of the safety rules, has a ``telescope``, ``scheduler``
+  or ``robobs`` condition. The flag conditions read the state store.
 
 The safety loop runs the ``dome``, ``telescope``, ``stop_all``, ``lock``
 and ``notify`` responses of a safety item. It gives the other responses
@@ -158,6 +158,135 @@ The two loops send one dome or telescope command at a time. A command
 waits for the one that runs at most ``proxy_timeout`` seconds. A close, a
 park or a stop of the tracking goes before the other waiting commands, and
 after that wait it runs anyway. Any other command fails after that wait.
+
+Safety rules
+------------
+
+A checklist file may also have a ``safety:`` section at its top level, next
+to ``checklist:``. It is not an item, and not the ``safety: true`` key of an
+item. It gives one rule for each reason to keep the dome closed::
+
+    safety:
+      humidity: {close_above: 98, reopen_below: 97, reopen_after: 15m}
+      wind:     {close_above: 16, reopen_below: 13, reopen_after: 1h}
+      rain:     {close_when: raining, reopen_after: 30m}
+      sun:      {close_above: 0}
+      transparency: {close_below: 30, reopen_above: 40, reopen_after: 15m, action: stop}
+
+* The reasons are ``humidity`` (%), ``wind`` (the wind speed, m/s),
+  ``dew_point`` (°C), ``dew_gap`` (°C), ``transparency`` (%), ``rain`` and
+  ``sun`` (the altitude of the sun, degrees). Each one may appear once.
+* A reason starts when its value goes past the ``close_`` limit:
+  ``close_above`` for ``humidity``, ``wind``, ``dew_point`` and ``sun``, and
+  ``close_below`` for ``transparency`` and ``dew_gap``. ``rain`` starts with
+  ``close_when: raining``.
+* It ends when the value has stayed past the ``reopen_`` limit
+  (``reopen_below`` or ``reopen_above``) for ``reopen_after``. The
+  ``reopen_`` limit must be on the safe side of the ``close_`` limit. When
+  it is not given, the ``close_`` limit is used. ``rain`` ends after it has
+  been dry for ``reopen_after``.
+* ``reopen_after`` is a duration with its unit (``15m``, ``1h``, ``1h30m``),
+  never a bare number. Without it the reason ends at once.
+* A limit must be inside the valid range of its value (see "Weather data"
+  below; -90 to 90 for ``sun``).
+* ``action: close`` (the default) closes the dome while the reason holds.
+  ``action: stop`` only stops the observing, and the dome stays open.
+* Only one file in ``checklist_dir`` may have the section.
+  ``chimera-supervisor validate`` checks the section and gives its number of
+  reasons.
+
+The controller key ``safety_rules`` says what the rules do:
+
+* ``off`` (the default): the rules do not run.
+* ``shadow``: after the safety items of each safety cycle, the rules work
+  out the reasons that hold, and the action that they choose, from the
+  safety snapshot and the sun. They only log it, in the supervisor log, one
+  line each time that the action, the reasons that hold or the dome's slit
+  change, and each time that a safety item runs. The line also names the
+  safety items that ran in that cycle, so the log compares the rules with
+  the items.
+* ``act``: the rules log the same lines, and they act. Each change of the
+  action is broadcast. When the action becomes ``stop`` or ``close``, the
+  rules stop the observing once, with ``stop_all``. While it is ``close``,
+  they run ``dome: close_slit`` in each safety cycle, until the slit of
+  every dome reads closed in the safety snapshot. Like any close, it holds
+  the command lock, goes before the other waiting commands, sends nothing
+  to a slit that reads closed, and sends the close when the slit cannot be
+  read. After a close that fails, the next try waits 1, 2, 4 and then 8
+  cycles, and at most 10 minutes. The first failure is broadcast, and so
+  is the try that works after it. The rules open the dome only through the
+  ``open:`` key below.
+
+A site runs the rules in ``shadow`` mode next to its weather items first.
+When the log shows that the rules agree with the items, it removes the
+weather items and sets ``act``.
+
+The rules run on the safety loop after the safety items, so they never
+delay a safety item of the same cycle. An error in the rules is logged
+once and does not stop the safety items. Before a stop or a close of the
+rules, the safety heartbeat gets ``proxy_timeout`` as the time that the
+command may take, as before a response of a safety item.
+
+Each cycle, a reason holds while its value is past the ``close_`` limit,
+and until its value has stayed past the ``reopen_`` limit for
+``reopen_after``. The weather reasons take the unsafe extreme of the fresh
+stations, as the weather conditions do (see "Weather data" below). A reason
+whose value is unknown (no fresh station, a failed read, no snapshot, or
+for ``sun`` no site coordinates) holds, and the line says so. Its time past
+the ``reopen_`` limit starts again when the value is known again.
+
+Two lock keys of the dome hold the rules too: ``operator`` closes the dome,
+and ``manual`` keeps the dome as it is and stops the automation. The
+action is:
+
+* ``close`` when a reason with ``action: close`` or ``operator`` holds,
+* else ``keep`` when ``manual`` holds,
+* else ``stop`` when a reason with ``action: stop`` holds,
+* else ``open-allowed``.
+
+The key ``open:`` of the section says when the rules open the dome, and
+with which checklist item::
+
+    safety:
+      open:
+        procedure: open_dome_at_sunset   # the name of a checklist item
+        sun_below: 0                     # degrees
+        before_dawn: 1h                  # default 1h
+        conditions:                      # optional
+          - condition: robobs
+            running: false
+
+The rules may open the dome when the action is ``open-allowed``, the sun is
+below ``sun_below`` and stays below it for ``before_dawn`` (checked every
+10 minutes), and every condition in ``conditions`` passes. In ``act`` mode
+they then broadcast it and give the responses of ``procedure`` to the main
+loop, which runs them as it runs the responses that a safety item hands
+off. They do this once, and again only after the action or the sun did not
+allow it in between: so after the last reason ends, after ``manual`` or
+``operator`` is released, and at the start of each night. A condition that
+fails after the open does not allow a second one, so the rules do not run
+the procedure again when, for example, the robobs that it started stops in
+the night. In ``shadow`` mode they log that they would run it, and while
+the action is ``open-allowed`` they log why they may not open yet, when
+that changes.
+
+* ``procedure`` must name an item of the checklist. Give it no
+  ``conditions:``, or ``active: false``, so that it does not also run by
+  itself. In ``act`` mode the supervisor warns about one that would.
+* ``conditions`` are checklist conditions, without ``ask_operator``. They
+  run on the safety loop and read its snapshot. That snapshot also reads
+  the telescopes, schedulers or robobs when a condition here reads them.
+  An unknown condition does not pass. Use them for what the site needs
+  before an open, for example that robobs does not run yet
+  (``robobs: {running: false}``) or that the scheduler is not busy
+  (``scheduler: {state: ...}``).
+* Without ``open:``, the rules never open the dome.
+
+The state of the reasons is kept in memory. After a restart each reason
+holds until its value has stayed past the ``reopen_`` limit for
+``reopen_after``. In ``act`` mode, a restart with the dome open therefore
+closes it. A reload keeps the state of each reason whose rule did
+not change.
 
 Weather data
 ------------

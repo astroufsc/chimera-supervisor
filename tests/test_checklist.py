@@ -122,7 +122,7 @@ def test_load_directory_rejects_duplicates(tmp_path):
 def test_load_directory_skips_hidden_files(tmp_path):
     (tmp_path / "a.yaml").write_text("x:\n  responses:\n    - action: stop_all\n")
     (tmp_path / ".#a.yaml").write_text("garbage: [")
-    items = checklist.load_directory(tmp_path)
+    items = checklist.load_directory(tmp_path).items
     assert [item.name for item in items] == ["x"]
 
 
@@ -144,5 +144,5 @@ def test_missing_directory_is_an_error_not_an_empty_checklist(tmp_path):
 def test_load_directory_accepts_yml_too(tmp_path):
     (tmp_path / "a.yaml").write_text("x:\n  responses:\n    - action: stop_all\n")
     (tmp_path / "b.yml").write_text("y:\n  responses:\n    - action: stop_all\n")
-    items = checklist.load_directory(tmp_path)
+    items = checklist.load_directory(tmp_path).items
     assert sorted(item.name for item in items) == ["x", "y"]
