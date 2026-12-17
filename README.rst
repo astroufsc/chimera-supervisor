@@ -33,10 +33,13 @@ Concepts
   the first failure — right for open-up sequences.
 * Items **without conditions** are manual procedures, triggered with
   ``chimera-supervisor run <item>`` or Telegram ``/run``.
-* Instruments carry an **operation flag** (``unset / ready / operating /
-  close / lock / error``). Locks are held by named keys; every key must be
-  released before a locked instrument can operate again (e.g. a ``dew`` lock
-  and an ``operator`` lock must both be lifted).
+* The roles (``site``, ``dome``, ``telescope``, ...) carry **lock keys**,
+  never a copy of the instrument state, which is read each cycle. A role is
+  ``ready`` while it holds no key; every key must be released before a
+  locked instrument can operate again (e.g. a ``dew`` lock and an
+  ``operator`` lock must both be lifted). Items can also keep free-form
+  flags of their own (``unset / ready / operating / close / lock /
+  error``).
 * Weather conditions take the **unsafe extreme** of the fresh stations, so
   a close fires on any station and a reopen needs them all. With no fresh
   data a weather condition is unknown: a ``safety: true`` item counts that
