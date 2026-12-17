@@ -1,4 +1,4 @@
-# 24 h from 06-21 15:00 UT  06-21 12:00 local (UT-3), one cycle every 60 s
+# 24 h from 06-21 15:00 UT  06-21 12:00 local (UT-3), one cycle of each loop every 60 s
 # sunset                  06-21 20:26 UT  06-21 17:26 local
 # sunset_twilight_begin   06-21 21:20 UT  06-21 18:20 local
 # sunset_twilight_end     06-21 21:48 UT  06-21 18:48 local
