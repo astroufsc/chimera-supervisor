@@ -338,6 +338,7 @@ evening:
 """
     engine, ctx = make_engine(document)
     ctx.domes[0].is_slit_open = fail
+    engine.take_snapshot()
     assert engine.evaluate_item(engine.item("evening")) is False
     assert ctx.flags.item_status("evening") is False
 

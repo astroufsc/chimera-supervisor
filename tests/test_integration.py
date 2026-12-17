@@ -12,7 +12,10 @@ import pytest
 
 
 @pytest.fixture
-def observatory(tmp_path):
+def observatory(tmp_path, request):
+    """A running supervisor. Parametrize indirectly with ``site`` (extra Site
+    configuration) and ``checklist`` (YAML text) to change either."""
+    options = getattr(request, "param", {})
     from chimera.core.bus import Bus
     from chimera.core.manager import Manager
     from chimera.core.site import Site
@@ -25,7 +28,8 @@ def observatory(tmp_path):
     checklist_dir = tmp_path / "checklist"
     checklist_dir.mkdir()
     (checklist_dir / "test.yaml").write_text(
-        """
+        options.get("checklist")
+        or """
 checklist:
   notify_when_parked:
     conditions:
@@ -50,7 +54,13 @@ checklist:
     manager.add_class(
         Site,
         "obs",
-        {"name": "T80S", "latitude": "-30:10:04", "longitude": "-70:48:20", "altitude": 2187},
+        {
+            "name": "T80S",
+            "latitude": "-30:10:04",
+            "longitude": "-70:48:20",
+            "altitude": 2187,
+            **options.get("site", {}),
+        },
         start=True,
     )
     manager.add_class(FakeTelescope, "tel", start=True)
@@ -110,3 +120,42 @@ def test_supervisor_over_the_bus(observatory):
     # an automatic cycle runs without blowing up
     assert proxy.wakeup() is True
     time.sleep(1.5)
+
+
+SUN_CHECKLIST = """
+checklist:
+  ready_at_midnight:
+    run: always
+    conditions:
+      - condition: sun
+        below: -80
+      - condition: night
+        half: morning
+    responses:
+      - action: lock
+        instrument: site
+        key: midnight
+"""
+
+
+@pytest.mark.parametrize(
+    "observatory",
+    [
+        {
+            # just after the middle of a June night, when the sun is near
+            # its lowest at this latitude
+            "site": {"time_start": "2026-06-22 04:50:00"},
+            "checklist": SUN_CHECKLIST,
+        }
+    ],
+    indirect=True,
+)
+def test_sun_and_night_from_the_site_over_the_bus(observatory):
+    """The supervisor reads the site's coordinates and its simulated clock
+    over the bus, and the sun and night conditions use both."""
+    proxy, _ = observatory
+    deadline = time.monotonic() + 10
+    while proxy.get_flag("site") != "lock" and time.monotonic() < deadline:
+        proxy.wakeup()
+        time.sleep(0.2)
+    assert proxy.get_flag("site") == "lock"

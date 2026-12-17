@@ -10,6 +10,7 @@ from chimera.core.exceptions import RequestTimeoutException
 
 from chimera_supervisor.core import snapshot
 from chimera_supervisor.core.context import Context
+from chimera_supervisor.core.sun import SiteSun
 from chimera_supervisor.notification import RecordingNotifier
 from chimera_supervisor.persistence.state import StateStore
 
@@ -52,35 +53,46 @@ class Faults:
 
 
 class FakeSite(Faults):
+    """A site whose clock stands at ``ut``.  The conditions compute the sun
+    from its coordinates (see :data:`SUN`), so it gives no sun events."""
+
+    latitude = -22.5
+    longitude = -45.0  # local mean noon at 15:00 UT
+    altitude = 1864.0
+
     def __init__(self, ut=UT):
         self._ut = ut
-        self.sunset_time = ut.replace(hour=22, minute=0) - datetime.timedelta(days=1)
-        self.sunrise_time = ut.replace(hour=10, minute=0)
         self.sun_az = 60.0
+        self.settings = {
+            "time_speedup": 1.0,
+            # a clock set by the test is a simulated clock
+            "time_start": ut.isoformat(sep=" "),
+            "horizon": {"night": -18.0, "twilight": -12.0},
+        }
+
+    def __getitem__(self, key):
+        return self.settings[key]
 
     def ut(self):
         return self._ut
 
-    def sunset(self, date=None):
-        return self.sunset_time
+    def latitude_in_degs(self):
+        return self.latitude
 
-    def sunset_twilight_begin(self, date=None):
-        return self.sunset_time + datetime.timedelta(minutes=30)
+    def longitude_in_degs(self):
+        return self.longitude
 
-    def sunset_twilight_end(self, date=None):
-        return self.sunset_time + datetime.timedelta(hours=1)
-
-    def sunrise(self, date=None):
-        return self.sunrise_time
-
-    def sunrise_twilight_begin(self, date=None):
-        return self.sunrise_time - datetime.timedelta(hours=1)
-
-    def sunrise_twilight_end(self, date=None):
-        return self.sunrise_time - datetime.timedelta(minutes=30)
+    def altitude_in_m(self):
+        return self.altitude
 
     def sun_azimuth(self, date=None):
         return self.sun_az
+
+
+#: the sun at the coordinates of FakeSite: at UT it is night, with sunset
+#: at 20:29 UT the evening before, the middle of the night at 03:05 UT and
+#: sunrise at 09:40 UT
+SUN = SiteSun(FakeSite.latitude, FakeSite.longitude, FakeSite.altitude)
 
 
 class FakeDome(Faults):
@@ -325,6 +337,9 @@ def make_context(**overrides) -> Context:
             switches[location] = FakeSwitch()
         return switches[location]
 
+    # the fake site's ut() is a fixed instant, read like a simulated clock
+    overrides.setdefault("simulated_clock", True)
+    overrides.setdefault("sun", SUN)
     ctx = Context(
         site=site,
         telescopes=[FakeTelescope()],

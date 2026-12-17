@@ -11,7 +11,7 @@
 12-21 21:46 UT  12-21 18:46 local  sun  +23.0  CoolM1
 12-21 23:33 UT  12-21 20:33 local  sun   +1.7  SendPhotoOnSkyFlat
 12-21 23:36 UT  12-21 20:36 local  sun   +1.1  TakeSkyFlats
-12-22 01:00 UT  12-21 22:00 local  sun  -14.5  OpenDomeFlapAtNightStart
+12-22 00:59 UT  12-21 21:59 local  sun  -14.4  OpenDomeFlapAtNightStart
 12-22 07:58 UT  12-22 04:58 local  sun  -18.6  StopRobObsEnd
 12-22 08:40 UT  12-22 05:40 local  sun  -11.6  TakeSkyFlatsEnd
 12-22 09:45 UT  12-22 06:45 local  sun   +0.7  LockDomeOnSunrise
