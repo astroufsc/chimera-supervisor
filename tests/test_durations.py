@@ -25,11 +25,19 @@ def test_parse_strings(text, seconds):
     assert parse_duration(text).total_seconds() == seconds
 
 
-def test_parse_bare_numbers_use_default_unit():
-    assert parse_duration(2, default_unit="h").total_seconds() == 7200
-    assert parse_duration(-0.5, default_unit="h").total_seconds() == -1800
-    assert parse_duration(120, default_unit="s").total_seconds() == 120
-    assert parse_duration("0.25", default_unit="h").total_seconds() == 900
+@pytest.mark.parametrize(
+    ("bare", "hint"),
+    [
+        (2, "write 2h, 2m or 2s"),
+        (-0.5, "write -0.5h, -0.5m or -0.5s"),
+        (120, "write 120h, 120m or 120s"),
+        ("0.25", "write 0.25h, 0.25m or 0.25s"),
+        (0, "write 0h, 0m or 0s"),
+    ],
+)
+def test_bare_numbers_are_refused_with_a_hint(bare, hint):
+    with pytest.raises(ValueError, match=f"has no unit: {hint}"):
+        parse_duration(bare)
 
 
 def test_parse_timedelta_passthrough():

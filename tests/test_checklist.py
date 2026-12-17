@@ -56,9 +56,10 @@ def test_round_trip_dump_and_parse():
         assert (old.active, old.run, old.on_error) == (new.active, new.run, new.on_error)
 
 
-def test_legacy_document_is_rejected_with_hint():
+def test_checklist_list_is_rejected():
+    # the 1.x format: a list of items with numeric modes
     doc = {"checklist": [{"name": "X", "check": [], "responses": []}]}
-    with pytest.raises(ConfigError, match="migrate"):
+    with pytest.raises(ConfigError, match="must be a mapping of item names"):
         checklist.parse_document(doc, "test")
 
 

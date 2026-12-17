@@ -157,24 +157,12 @@ def parse_item(name: str, cfg: object, source: str) -> ChecklistItem:
     )
 
 
-def is_legacy_document(doc: object) -> bool:
-    """The legacy format is a list under ``checklist:`` where each entry has
-    a ``name`` key; the new format is a mapping of names."""
-    return isinstance(doc, dict) and isinstance(doc.get("checklist"), list)
-
-
 def parse_document(doc: object, source: str) -> list[ChecklistItem]:
     """Parse a new-format YAML document (already loaded) into items."""
     if doc is None:
         return []
     if not isinstance(doc, dict):
         raise ConfigError("top level must be a mapping of item names", source=source)
-    if is_legacy_document(doc):
-        raise ConfigError(
-            "this is a legacy (mode-number) checklist; convert it with "
-            "'chimera-supervisor migrate'",
-            source=source,
-        )
     body = doc.get("checklist", doc)
     if not isinstance(body, dict):
         raise ConfigError("'checklist' must be a mapping of item names", source=source)
