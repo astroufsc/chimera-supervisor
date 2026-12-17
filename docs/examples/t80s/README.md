@@ -4,12 +4,11 @@ A real-world migration example: the complete set of supervisor checklists
 in production at the T80-South telescope, converted from the legacy 1.x
 (mode-number) format to the 2.0 human-readable format.
 
-All 33 production files parse and convert cleanly with `chimera-supervisor
-migrate` — the test suite (`tests/test_legacy.py`) runs the whole corpus
-through the converter and asserts every check/response round-trips. This
-document describes what each file does, judges what is worth carrying into
-the new format, and defines the curated, **fake-hardware-adapted** set in
-`checklist/` used for the long-term test deployment.
+All 33 production files were converted with the 1.x converter, which is no
+longer part of this package. This document describes what each file does,
+judges what is worth carrying into the new format, and defines the curated,
+**fake-hardware-adapted** set in `checklist/` used for the long-term test
+deployment.
 
 The conversion is mechanical. For example, `manager_lockall.yaml`'s wind
 watchdog goes from numeric modes:
@@ -27,7 +26,7 @@ watchdog goes from numeric modes:
     - {type: LockInstrument, instrument: dome, key: wind}
 ```
 
-to the human-readable 2.0 form (`chimera-supervisor migrate manager_lockall.yaml`):
+to the human-readable 2.0 form:
 
 ```yaml
 # 2.0
