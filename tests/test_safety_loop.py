@@ -21,6 +21,7 @@ from .fakes import (
     FakeSwitch,
     FakeTelescope,
     FakeWeatherStation,
+    SlowClosingDome,
     SlowDome,
 )
 
@@ -248,6 +249,31 @@ evening:
     assert "evening" not in supervisor.notifier.messages
 
 
+def test_the_safety_snapshot_reads_the_scheduler_and_robobs_when_needed(
+    observatory,
+):
+    supervisor = observatory(
+        CLOSE_ON_RAIN
+        + """
+stop_robobs_at_dawn:
+  safety: true
+  conditions:
+    - condition: scheduler
+      state: busy
+    - condition: robobs
+      running: true
+  responses:
+    - action: stop_all
+"""
+    )
+    assert sorted(supervisor.safety_engine.ctx.readers) == [
+        "domes",
+        "robobs",
+        "schedulers",
+        "weather_stations",
+    ]
+
+
 def test_the_safety_snapshot_reads_the_telescopes_only_when_needed(observatory):
     supervisor = observatory(CLOSE_ON_RAIN)
     ctx = supervisor.safety_engine.ctx
@@ -399,6 +425,61 @@ open_dome:
         dome.release.set()
     assert wait_for(lambda: dome.calls == ["open_slit", "close_slit"])
     assert wait_for(lambda: "'open_dome' finished." in supervisor.notifier.messages)
+
+
+CLOSE_WHILE_LOCKED = """
+lock_on_rain:
+  safety: true
+  conditions:
+    - condition: rain
+      state: raining
+  responses:
+    - action: dome
+      do: close_slit
+    - action: lock
+      instrument: dome
+      key: rain
+close_while_locked_dome:
+  run: always
+  safety: true
+  conditions:
+    - condition: flag
+      instrument: dome
+      locked_with_any: [rain]
+    - condition: dome
+      slit: open
+  responses:
+    - action: dome
+      do: close_slit
+"""
+
+
+def test_a_close_that_takes_several_safety_periods_is_sent_and_announced_once(
+    observatory, caplog
+):
+    dome = observatory.instruments["/Dome/0"] = SlowClosingDome()
+    supervisor = observatory(CLOSE_WHILE_LOCKED)
+    messages = supervisor.notifier.messages
+
+    with caplog.at_level(logging.INFO, logger=supervisor.log.name):
+        rain_on_an_open_dome(observatory.instruments)
+        assert dome.moving.wait(3)
+        # the close takes ten safety periods
+        time.sleep(0.2)
+        dome.release.set()
+        assert wait_for(lambda: supervisor.store.has_key("dome", "rain"))
+        # later cycles read the slit closed
+        time.sleep(0.2)
+
+    # close_while_locked_dome comes after the lock in the same cycle, with
+    # the snapshot of the open slit: its close reads the slit closed
+    logged = [r.getMessage() for r in caplog.records]
+    assert any(
+        m.startswith("[close_while_locked_dome] conditions passed") for m in logged
+    )
+    assert "close dome slit: it reads closed, so no command is sent" in logged
+    assert dome.calls == ["close_slit"]
+    assert messages.count("Closing dome slit...") == 1
 
 
 def test_each_loop_writes_its_heartbeat(observatory, tmp_path):

@@ -327,8 +327,9 @@ that takes long never delays a safety item.
   flags and the notifier of the main context, and a site and reader
   proxies of its own with `safety_read_timeout` (default 5 s). Its
   snapshot reads the time, the domes and the weather stations, and the
-  telescopes only when a safety item has a `telescope` condition. The flag
-  conditions read the state store, not the bus.
+  telescopes, schedulers or robobs only when a safety item has a
+  `telescope`, `scheduler` or `robobs` condition. The flag conditions read
+  the state store, not the bus.
 - The safety loop runs only the `dome`, `telescope`, `stop_all`, `lock`
   and `notify` responses of a safety item (`SAFETY_RESPONSES` in
   `core/engine.py`). The engine hands the other responses, such as
@@ -369,10 +370,20 @@ that takes long never delays a safety item.
   log. Any other command that waits that long fails, and its item retries
   after its backoff.
 - Each engine keeps the retries and the unknown results of its own items,
-  so each item has one backoff, on one thread.
+  so each item has one backoff, on one thread. The backoff counts the
+  cycles of the item's loop, so a safety item tries again after 1, 2, 4
+  and 8 safety cycles.
 - The two loops write the state store from two threads. Each flag method
   runs as one transaction, so the safety loop can lock a key while the
   main loop releases another key of the same instrument.
+- A close of the dome slit sends its command and broadcasts
+  "Closing dome slit..." only when the slit does not read closed (or the
+  read fails). A chimera dome returns from `close_slit` when the slit is
+  closed, so a close that takes longer than `safety_period` holds its
+  safety cycle, and the next cycle reads the slit closed. A close that
+  comes after another close in the same cycle, for example a `run: always`
+  close while a key is held after the item that locked the key, reads the
+  slit closed, and sends and broadcasts nothing.
 - A reload waits for the cycle of each loop to end, and then gives both
   engines the new items and new contexts.
 - Each loop logs when it starts and when it stops. An exception that
@@ -398,19 +409,20 @@ their commands through the command proxies. A command does not change the
 snapshot of its cycle: the items after it in the same cycle see the values
 from the start of the cycle, and the next cycle sees the result. If an
 earlier item closed the dome, a later close reads the slit before its
-command, finds it closed and sends nothing.
+command, finds it closed, and sends and broadcasts nothing. Each loop
+takes a snapshot of its own (see "The safety loop").
 
 - The controller makes two proxies for each instrument: the command
   proxies (`ctx.domes`, …) with `proxy_timeout`, and the reader proxies
   (`ctx.readers`) with `read_timeout`. A chimera proxy has one timeout, so
   the two sets are separate objects. The snapshot reads only through the
   reader proxies.
-- The snapshot reads the domes, telescopes, weather stations, schedulers
-  and robobs. Each instrument is read on its own thread, so they are read
-  in parallel, and the values of one instrument are read one after the
-  other. The snapshot waits at most `read_timeout` for all of them. An
-  instrument whose read from an earlier snapshot has not ended is not asked
-  again, and all its values are unknown.
+- The snapshot of the main loop reads the domes, telescopes, weather
+  stations, schedulers and robobs. Each instrument is read on its own
+  thread, so they are read in parallel, and the values of one instrument
+  are read one after the other. The snapshot waits at most `read_timeout`
+  for all of them. An instrument whose read from an earlier snapshot has
+  not ended is not asked again, and all its values are unknown.
 - Each value is a `Reading(value, error, read_at)`. When the read raised or
   did not answer in time, `error` says why and the value is unknown
   (`reading.unknown`). A value of NaN is unknown too. `read_at` is
