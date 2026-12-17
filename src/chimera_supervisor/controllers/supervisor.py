@@ -24,7 +24,7 @@ from chimera.core.constants import SYSTEM_CONFIG_DIRECTORY
 from chimera.core.event import event
 from chimera.interfaces.telescope import TelescopeStatus
 
-from chimera_supervisor.core import checklist, snapshot, weather
+from chimera_supervisor.core import checklist, rules, safety_rules, snapshot, weather
 from chimera_supervisor.core.actions import Action
 from chimera_supervisor.core.checklist import ChecklistItem
 from chimera_supervisor.core.commands import CommandLock
@@ -122,6 +122,10 @@ class Supervisor(ChimeraObject):
         # a response with a longer timeout of its own gets that timeout and
         # one more minute
         "response_deadline": 900.0,
+        # the rules of the checklist's safety section: off, shadow (each
+        # safety cycle logs the action that they choose) or act (they also
+        # close the dome, stop the observing and run the open procedure)
+        "safety_rules": "off",
     }
 
     def __init__(self):
@@ -150,6 +154,9 @@ class Supervisor(ChimeraObject):
         self._commands = CommandLock()
         self._main_loop: Loop | None = None
         self._safety_loop: Loop | None = None
+        # the rules of the safety section, run by the safety loop
+        self._rules_mode = "off"
+        self._rules: safety_rules.Runner | None = None
         # read from the site at the control ticks until a read works (see
         # _read_site)
         self._site_sun: SiteSun | None = None
@@ -277,6 +284,7 @@ class Supervisor(ChimeraObject):
         runs the safety engine every ``safety_period`` seconds, and the main
         loop runs the main engine.  ``reload_checklist`` gives the safety
         engine its items and context."""
+        self._rules_mode = safety_rules.parse_mode(self["safety_rules"])
         self.safety_engine = Engine(
             ctx=Context(),
             store=self.store,
@@ -326,7 +334,7 @@ class Supervisor(ChimeraObject):
 
     def _safety_cycle(self):
         """One cycle of the safety engine: its snapshot, then the safety
-        items."""
+        items, then the safety rules over the same snapshot."""
         if not self._running:
             return
         with self._safety_lock:
@@ -334,6 +342,9 @@ class Supervisor(ChimeraObject):
                 self.safety_engine.run_cycle()
             except CheckAbortedError:
                 self.log.info("safety cycle aborted")
+                return
+            if self._rules is not None:
+                self._rules.cycle(self.safety_engine.ctx, self.safety_engine.ran)
 
     def _hand_off(self, item: ChecklistItem, responses: list[Action]) -> None:
         """Queue the responses of a safety item that the safety loop does
@@ -508,7 +519,8 @@ class Supervisor(ChimeraObject):
         and the notifier of ``ctx``, with a site and reader proxies of its
         own that wait at most ``safety_read_timeout``.  Its snapshot reads
         the domes and the weather stations, and the telescopes, schedulers
-        or robobs only when a safety item has a condition of that kind."""
+        or robobs only when a safety item or the open of the safety rules
+        has a condition of that kind."""
         timeout = float(self["safety_read_timeout"])
         kinds = {
             condition.kind
@@ -516,6 +528,8 @@ class Supervisor(ChimeraObject):
             if item.safety
             for condition in item.conditions
         }
+        if self._rules is not None:
+            kinds |= {condition.kind for condition in self._rules.conditions}
         roles = ["dome", "weatherstations"]
         roles += [role for role in _SAFETY_READS_ON_DEMAND if role in kinds]
         return dataclasses.replace(
@@ -622,16 +636,20 @@ class Supervisor(ChimeraObject):
         """(Re)load every checklist YAML from checklist_dir."""
         directory = os.path.expanduser(str(self["checklist_dir"]))
         try:
-            items = checklist.load_directory(directory)
+            loaded = checklist.load_directory(directory)
         except ConfigError as e:
             message = f"checklist reload FAILED, keeping previous configuration: {e}"
             self.log.error(message)
             return message
+        items = loaded.items
         with self._cycle_lock, self._safety_lock:
             self.engine.load(items)
             # the same item objects, so that activate and deactivate reach
             # both engines
             self.safety_engine.items = self.engine.items
+            # before the contexts: the safety snapshot also reads what the
+            # conditions of the rules' open need
+            self._rules = self._rules_runner(loaded.rules)
             self._set_contexts()
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
@@ -650,6 +668,39 @@ class Supervisor(ChimeraObject):
             return message
         self.log.info(message)
         return message
+
+    def _rules_runner(self, section: rules.Rules | None) -> safety_rules.Runner | None:
+        """The runner of the safety section for ``safety_rules``, or None
+        when the rules do not run.  It keeps the state of the reasons whose
+        rule did not change."""
+        if section is None:
+            if self._rules_mode != "off":
+                self.log.warning(
+                    "safety_rules is %s, but no checklist file has a safety section",
+                    self._rules_mode,
+                )
+            return None
+        if self._rules_mode == "off":
+            self.log.info(
+                "safety rules of %s not used: safety_rules is off", section.source
+            )
+            return None
+        self.log.info(
+            "safety rules (%s) from %s: %s",
+            self._rules_mode,
+            section.source,
+            ", ".join(reason.name for reason in section.reasons) or "no reasons",
+        )
+        return safety_rules.Runner(
+            section,
+            self._rules_mode,
+            self.log,
+            previous=self._rules,
+            procedure=section.open and self.engine.item(section.open.procedure),
+            hand_off=self._hand_off,
+            # a stop or a close of the rules may take as long as a command
+            beat=lambda: self._safety_loop.beat(self.safety_engine.response_bound),
+        )
 
     def run_action(self, name: str) -> bool:
         """Queue an item's responses for the main loop (its conditions are
