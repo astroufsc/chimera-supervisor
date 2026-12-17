@@ -17,42 +17,21 @@ class InstrumentOperationFlag(enum.Enum):
     ERROR = "error"  # in error; condition unknown
 
     @classmethod
-    def parse(
-        cls, value: "str | int | InstrumentOperationFlag"
-    ) -> "InstrumentOperationFlag":
-        """Accept a flag instance, a name ("ready", case-insensitive) or a
-        legacy integer index (the order of the old chimera Enum)."""
+    def parse(cls, value: "str | InstrumentOperationFlag") -> "InstrumentOperationFlag":
+        """Accept a flag instance or a flag name ("ready", case-insensitive).
+        A number is not a flag."""
         if isinstance(value, cls):
             return value
-        if isinstance(value, bool):
-            raise ValueError(f"not an instrument flag: {value!r}")
-        if isinstance(value, int):
-            # bounds-checked: a negative index silently wrapped (parse(-1)
-            # returned ERROR), and the legacy format does use -1/-2 for the
-            # INVERSE of a mode elsewhere, so a mis-mapped conversion could
-            # land here and be accepted as a perfectly valid flag.
-            if not 0 <= value < len(_LEGACY_FLAG_ORDER):
-                raise ValueError(f"unknown instrument flag: {value!r}")
-            return _LEGACY_FLAG_ORDER[value]
-        try:
-            return cls[str(value).strip().upper()]
-        except KeyError:
-            raise ValueError(f"unknown instrument flag: {value!r}") from None
+        if isinstance(value, str):
+            try:
+                return cls[value.strip().upper()]
+            except KeyError:
+                pass
+        names = ", ".join(flag.value for flag in cls)
+        raise ValueError(f"unknown instrument flag {value!r}: write one of {names}")
 
     def __str__(self) -> str:
         return self.value
-
-
-# Index order of the legacy chimera.util.enum Enum — legacy configs and the old
-# status database store these integers (e.g. "flag: 1" meant READY).
-_LEGACY_FLAG_ORDER = [
-    InstrumentOperationFlag.UNSET,
-    InstrumentOperationFlag.READY,
-    InstrumentOperationFlag.OPERATING,
-    InstrumentOperationFlag.CLOSE,
-    InstrumentOperationFlag.LOCK,
-    InstrumentOperationFlag.ERROR,
-]
 
 
 class ResponseStatus(enum.Enum):
