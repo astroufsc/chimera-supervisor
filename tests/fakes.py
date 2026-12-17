@@ -5,6 +5,8 @@
 
 import datetime
 
+from chimera.core.exceptions import RequestTimeoutException
+
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.notification import RecordingNotifier
 from chimera_supervisor.persistence.state import StateStore
@@ -12,7 +14,42 @@ from chimera_supervisor.persistence.state import StateStore
 UT = datetime.datetime(2026, 7, 6, 3, 0, 0)  # night at the observatory
 
 
-class FakeSite:
+class Faults:
+    """Failure injection shared by the fakes.
+
+    ``fail(method, error)`` makes ``method`` raise ``error`` on every call
+    until ``heal(method)``.  The real method does not run, so a failed read
+    returns nothing and a failed command changes nothing.  ``hang(method)``
+    raises ``RequestTimeoutException``, which is what a chimera proxy call
+    raises when the instrument does not answer within the proxy timeout, so
+    a test sees a hung call without waiting for one.  ``failed`` lists the
+    calls that raised, in order.
+    """
+
+    @property
+    def failed(self) -> list[str]:
+        return self.__dict__.setdefault("_failed", [])
+
+    def fail(self, method: str, error: Exception | None = None) -> None:
+        if not callable(getattr(type(self), method, None)):
+            raise AttributeError(f"{type(self).__name__} has no method {method!r}")
+        if error is None:
+            error = RuntimeError(f"{method} failed")
+
+        def failing(*args, **kwargs):
+            self.failed.append(method)
+            raise error
+
+        setattr(self, method, failing)
+
+    def hang(self, method: str) -> None:
+        self.fail(method, RequestTimeoutException(f"no response for {method}"))
+
+    def heal(self, method: str) -> None:
+        self.__dict__.pop(method, None)
+
+
+class FakeSite(Faults):
     def __init__(self, ut=UT):
         self._ut = ut
         self.sunset_time = ut.replace(hour=22, minute=0) - datetime.timedelta(days=1)
@@ -44,7 +81,7 @@ class FakeSite:
         return self.sun_az
 
 
-class FakeDome:
+class FakeDome(Faults):
     def __init__(self):
         self.slit_open = False
         self.flap_open = False
@@ -87,7 +124,7 @@ class FakeDome:
         self.azimuth = az
 
 
-class FakeTelescope:
+class FakeTelescope(Faults):
     def __init__(self):
         self.parked = True
         self.cover_open = False
@@ -138,9 +175,12 @@ class FakeTelescope:
         self.calls.append(f"slew_to_ra_dec:{ra}:{dec}")
 
 
-class FakeWeatherStation:
+class FakeWeatherStation(Faults):
     # measurements are stamped on the SITE clock (UT), like a real station at
-    # a simulated site - freshness is judged with ctx.utcnow()
+    # a simulated site - freshness is judged with ctx.utcnow().  `age` is how
+    # old the last measurement is (negative: stamped in the future), `stale`
+    # makes it two hours old, and a value of float("nan") is a quantity the
+    # station does not measure.
     def __init__(self, ut=UT, **values):
         self.values = {
             "humidity": 50.0,
@@ -152,12 +192,12 @@ class FakeWeatherStation:
             **values,
         }
         self.stale = False
+        self.age = datetime.timedelta(0)
         self._ut = ut
 
     def get_last_measurement_time(self):
-        if self.stale:
-            return (self._ut - datetime.timedelta(hours=2)).isoformat()
-        return self._ut.isoformat()
+        age = datetime.timedelta(hours=2) if self.stale else self.age
+        return (self._ut - age).isoformat()
 
     def humidity(self):
         return self.values["humidity"]
@@ -180,7 +220,7 @@ class FakeWeatherStation:
         return self.values["raining"]
 
 
-class FakeSwitch:
+class FakeSwitch(Faults):
     """Fan or lamp."""
 
     def __init__(self):
@@ -206,7 +246,7 @@ class FakeSwitch:
         self.rotation = speed
 
 
-class FakeStartStop:
+class FakeStartStop(Faults):
     """Scheduler or robobs stand-in."""
 
     def __init__(self):
