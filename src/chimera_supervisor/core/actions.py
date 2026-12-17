@@ -16,7 +16,6 @@ engine can apply the item's ``on_error`` policy.
 """
 
 import abc
-import contextlib
 import datetime
 import logging
 import os
@@ -32,8 +31,8 @@ from chimera_supervisor.core.durations import format_duration, parse_duration
 from chimera_supervisor.core.exceptions import (
     ActionError,
     ConfigError,
-    StatusUpdateError,
 )
+from chimera_supervisor.core.flags import ROLE_FLAGS, STATE_CONDITIONS
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 from chimera_supervisor.core.parsing import (
     as_bool,
@@ -101,41 +100,21 @@ def _broadcast(ctx: Context, message: str) -> None:
 
 
 def _guarded_open(ctx: Context, instrument: str, is_done, do_open, what: str) -> None:
-    """Open something only if the flag board allows it, marking the
-    instrument OPERATING first (legacy openFunc semantics)."""
+    """Open something only while neither it nor the site holds a lock key
+    (legacy openFunc semantics)."""
     if not ctx.flags.can_open(instrument):
         _broadcast(ctx, f"Cannot {what} due to supervisor constraints.")
         raise ActionError(f"cannot {what}: supervisor constraints")
-    try:
-        ctx.flags.set_flag(instrument, Flag.OPERATING)
-    except StatusUpdateError as e:
-        _broadcast(ctx, str(e))
-        raise
-    except Exception as e:
-        # best-effort ERROR flag, then report the ORIGINAL failure the same
-        # way the StatusUpdateError branch does. A bare `raise` inside a
-        # `finally` would be re-entered by a second exception from set_flag
-        # itself (entirely possible: it raises on a locked instrument, and
-        # we are already on a failure path).
-        with contextlib.suppress(Exception):
-            ctx.flags.set_flag(instrument, Flag.ERROR)
-        _broadcast(ctx, f"Cannot {what}: {e}")
-        raise ActionError(f"cannot {what}: {e}") from e
     if not is_done():
         do_open()
 
 
-def _guarded_close(ctx: Context, instrument: str, is_open, do_close, what: str) -> None:
-    """Close something regardless of flag bookkeeping problems (legacy
-    closeFunc semantics: closing must always be attempted).
+def _guarded_close(ctx: Context, is_open, do_close, what: str) -> None:
+    """Close something whatever the flags say (legacy closeFunc semantics:
+    closing must always be attempted).
 
     The close is skipped only when ``is_open()`` answers that it is already
     closed. A failed read leaves the state unknown, so the close is sent."""
-    try:
-        if ctx.flags.get_flag(instrument) == Flag.OPERATING:
-            ctx.flags.set_flag(instrument, Flag.READY)
-    except Exception as e:
-        _broadcast(ctx, str(e))
     try:
         needs_close = is_open()
     except Exception as e:
@@ -146,10 +125,6 @@ def _guarded_close(ctx: Context, instrument: str, is_open, do_close, what: str) 
             do_close()
     except Exception as e:
         _broadcast(ctx, f"Could not {what}! ({e})")
-        try:
-            ctx.flags.set_flag(instrument, Flag.ERROR)
-        except Exception:
-            pass
         raise ActionError(f"could not {what}: {e}") from e
 
 
@@ -223,7 +198,7 @@ class DomeAction(Action):
             elif self.do == "close_slit":
                 _broadcast(ctx, "Closing dome slit...")
                 _guarded_close(
-                    ctx, "dome", dome.is_slit_open, dome.close_slit, "close dome slit"
+                    ctx, dome.is_slit_open, dome.close_slit, "close dome slit"
                 )
             elif self.do == "open_flap":
                 _broadcast(ctx, "Opening dome flap...")
@@ -330,25 +305,17 @@ class TelescopeAction(Action):
     def execute(self, ctx: Context) -> None:
         for tel in ctx.telescopes:
             if self.do == "unpark":
-                if ctx.flags.get_flag("telescope") == Flag.ERROR:
-                    raise ActionError(
-                        "cannot unpark telescope with ERROR flag set; check instrument"
-                    )
                 try:
                     _broadcast(ctx, "Unparking telescope...")
                     tel.unpark()
-                    ctx.flags.set_flag("telescope", Flag.READY)
                 except Exception as e:
-                    ctx.flags.set_flag("telescope", Flag.ERROR)
                     _broadcast(ctx, str(e))
                     raise ActionError(f"could not unpark telescope: {e}") from e
             elif self.do == "park":
                 try:
                     _broadcast(ctx, "Parking telescope...")
                     tel.park()
-                    ctx.flags.set_flag("telescope", Flag.CLOSE)
                 except Exception as e:
-                    ctx.flags.set_flag("telescope", Flag.ERROR)
                     _broadcast(ctx, str(e))
                     raise ActionError(f"could not park telescope: {e}") from e
             elif self.do == "open_cover":
@@ -530,7 +497,8 @@ class LampAction(Action):
 
 @dataclass(frozen=True)
 class SetFlagAction(Action):
-    """Set an instrument operation flag by name (``flag: ready``)."""
+    """Set an instrument operation flag by name (``flag: ready``).  A role
+    flag (``ROLE_FLAGS``) cannot be set: it holds only lock keys."""
 
     kind: ClassVar[str] = "set_flag"
 
@@ -550,15 +518,19 @@ class SetFlagAction(Action):
             flag = Flag.parse(cfg["flag"])
         except ValueError as e:
             raise ConfigError(f"action: set_flag: {e}", source=source) from None
-        return cls(
-            instrument=as_str(
-                cfg["instrument"],
-                kind="action: set_flag",
-                key="instrument",
-                source=source,
-            ),
-            flag=flag,
+        instrument = as_str(
+            cfg["instrument"], kind="action: set_flag", key="instrument", source=source
         )
+        if instrument in ROLE_FLAGS:
+            use = "action: lock and action: unlock for a lock key"
+            if instrument in STATE_CONDITIONS:
+                use += f", and {STATE_CONDITIONS[instrument]} for its state"
+            raise ConfigError(
+                f"action: set_flag: the {instrument} flag holds only lock keys "
+                f"and cannot be set; use {use}",
+                source=source,
+            )
+        return cls(instrument=instrument, flag=flag)
 
     def to_config(self) -> dict:
         return {
@@ -642,14 +614,20 @@ class UnlockAction(Action):
 
     def execute(self, ctx: Context) -> None:
         try:
-            if ctx.flags.unlock(self.instrument, self.key):
-                _broadcast(ctx, f"{self.instrument} unlocked with key {self.key!r}.")
-        except StatusUpdateError as e:
-            # releasing a key while other keys remain active is not an error
-            _broadcast(ctx, str(e))
+            remaining = ctx.flags.unlock(self.instrument, self.key)
         except Exception as e:
             _broadcast(ctx, str(e))
             raise ActionError(f"could not unlock {self.instrument}: {e}") from e
+        if remaining is None:
+            return
+        if remaining:
+            _broadcast(
+                ctx,
+                f"{self.instrument}: released key {self.key!r}, "
+                f"still locked with key(s) {remaining}",
+            )
+        else:
+            _broadcast(ctx, f"{self.instrument} unlocked with key {self.key!r}.")
 
 
 # --------------------------------------------------------------------------
@@ -1021,7 +999,6 @@ class SchedulerAction(Action):
 
     def execute(self, ctx: Context) -> None:
         if self.do == "start":
-            ctx.flags.set_flag("scheduler", Flag.OPERATING)
             _broadcast(ctx, "Starting scheduler.")
             for sched in ctx.schedulers:
                 sched.start()
@@ -1075,9 +1052,7 @@ class RobObsAction(Action):
                 # nowhere. The locks are somebody's explicit "do not open";
                 # starting the robot must respect them from every path.
                 locked = [
-                    name
-                    for name in ("dome", "site")
-                    if ctx.flags.get_flag(name) == Flag.LOCK
+                    name for name in ("dome", "site") if ctx.flags.active_keys(name)
                 ]
                 if locked:
                     _broadcast(
@@ -1086,26 +1061,18 @@ class RobObsAction(Action):
                         f"(release the lock first).",
                     )
                     return
-                ctx.flags.set_flag("robobs", Flag.OPERATING)
                 _broadcast(ctx, "Starting robobs and waking it up.")
                 try:
                     robobs.start()
                     robobs.wake()
                 except Exception as e:
-                    with contextlib.suppress(Exception):
-                        ctx.flags.set_flag("robobs", Flag.ERROR)
                     raise ActionError(f"could not start robobs: {e}") from e
             elif self.do == "stop":
                 _broadcast(ctx, "Stopping robobs.")
                 try:
                     robobs.stop()
                 except Exception as e:
-                    # the flag follows the stop, never precedes it: set to
-                    # READY first, a failed stop() left the board claiming
-                    # READY with robobs still running - the mirror image of
-                    # the stranded-"operating" bug.
                     raise ActionError(f"could not stop robobs: {e}") from e
-                ctx.flags.set_flag("robobs", Flag.READY)
             else:
                 try:
                     robobs.wake()
@@ -1115,9 +1082,9 @@ class RobObsAction(Action):
 
 @dataclass(frozen=True)
 class StopAllAction(Action):
-    """Emergency stop: close the scheduler flag, stop robobs, stop the
-    scheduler, stop telescope tracking.  Never raises: it always tries every
-    step (legacy StopAll semantics)."""
+    """Emergency stop: stop robobs, stop the scheduler, stop telescope
+    tracking.  Never raises: it always tries every step (legacy StopAll
+    semantics)."""
 
     kind: ClassVar[str] = "stop_all"
 
@@ -1130,36 +1097,17 @@ class StopAllAction(Action):
         return {"action": self.kind}
 
     def execute(self, ctx: Context) -> None:
-        # Every step is individually guarded: with one `try` around each
-        # LOOP, the first instrument that raised skipped the rest of that
-        # loop AND the flag reset after it - with two robobs controllers a
-        # failing stop() on the first left the second running and the flag
-        # stranded at "operating", reintroducing the very bug the reset
-        # below was added to fix.
-        try:
-            ctx.flags.set_flag("scheduler", Flag.CLOSE)
-        except Exception as e:
-            _broadcast(ctx, str(e))
-
-        if ctx.robobs:
+        # every instrument is guarded on its own, so one that raises does
+        # not skip the others
+        for robobs in ctx.robobs:
+            if robobs is None:
+                continue
             try:
-                for robobs in ctx.robobs:
-                    if robobs is None:
-                        continue
-                    try:
-                        robobs.stop()
-                    except Exception as e:
-                        _broadcast(ctx, f"Error trying to stop robobs: {e}")
-            finally:
-                # the flag must follow the stop attempt (as the plain
-                # robobs-stop action does): left at "operating" it blocked
-                # make_queue and start_robobs for the whole next day after
-                # an operator_lock (2026-07-23)
-                try:
-                    ctx.flags.set_flag("robobs", Flag.READY)
-                    _broadcast(ctx, "Robobs stopped.")
-                except Exception as e:
-                    _broadcast(ctx, f"Could not reset the robobs flag: {e}")
+                robobs.stop()
+            except Exception as e:
+                _broadcast(ctx, f"Error trying to stop robobs: {e}")
+        if ctx.robobs:
+            _broadcast(ctx, "Robobs stopped.")
 
         for sched in ctx.schedulers:
             try:
@@ -1214,14 +1162,9 @@ class ConfigureSchedulerAction(Action):
             count = _load_scheduler_programs(self.file, ctx.log)
         except Exception as e:
             _broadcast(ctx, f"Could not configure scheduler from {self.file}: {e!r}")
-            try:
-                ctx.flags.set_flag("scheduler", Flag.ERROR)
-            except Exception:
-                pass
             raise ActionError(
                 f"could not configure scheduler from {self.file}: {e}"
             ) from e
-        ctx.flags.set_flag("scheduler", Flag.READY)
         _broadcast(
             ctx,
             f"Scheduler configured with {count} program(s) from {self.file}. "

@@ -54,9 +54,6 @@ checklist:
     - action: unlock
       instrument: dome
       key: weather_stale
-    - action: set_flag
-      instrument: dome
-      flag: ready
     - action: notify
       message: LNA 40 cm - OPD weather station is back; dome unlocked.
   aag_station_ok:

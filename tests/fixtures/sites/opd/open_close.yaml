@@ -11,9 +11,14 @@ checklist:
     - condition: time
       before: sunset
       offset: +6h
-    - condition: flag
-      instrument: scheduler
-      is_not: operating
+    - condition: scheduler
+      state:
+      - 'off'
+      - start
+      - idle
+      - stop
+      - stopping
+      - shutdown
     - condition: flag
       instrument: dome
       locked_with_key: sunup
@@ -24,9 +29,6 @@ checklist:
     - action: unlock
       instrument: dome
       key: sunup
-    - action: set_flag
-      instrument: dome
-      flag: ready
   open_dome_at_sunset:
     description: Open the dome at sunset and take evening flats
     run: always
@@ -43,22 +45,18 @@ checklist:
     - condition: flag
       instrument: dome
       is_not: lock
-    - condition: flag
-      instrument: scheduler
-      is_not: operating
+    - condition: scheduler
+      state:
+      - 'off'
+      - start
+      - idle
+      - stop
+      - stopping
+      - shutdown
     responses:
     - action: lamp
       do: switch_off
       lamp: /DomeLNA/dome40
-    - action: set_flag
-      instrument: site
-      flag: ready
-    - action: set_flag
-      instrument: scheduler
-      flag: ready
-    - action: set_flag
-      instrument: dome
-      flag: ready
     - action: telescope
       do: unpark
     - action: dome
@@ -148,9 +146,14 @@ checklist:
     - condition: time
       after: sunrise
       offset: -6m
-    - condition: flag
-      instrument: scheduler
-      is_not: operating
+    - condition: scheduler
+      state:
+      - 'off'
+      - start
+      - idle
+      - stop
+      - stopping
+      - shutdown
     responses:
     - action: lamp
       do: switch_off
