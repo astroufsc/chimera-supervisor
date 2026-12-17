@@ -174,7 +174,9 @@ def make_supervisor(tmp_path, monkeypatch):
             sup, "_setup_notifier", lambda: setattr(sup, "notifier", sup.recorder)
         )
         monkeypatch.setattr(
-            sup, "_proxies", lambda role: [site] if role == "site" else []
+            sup,
+            "_proxies",
+            lambda role, timeout=None: [site] if role == "site" else [],
         )
         made.append(sup)
         return sup

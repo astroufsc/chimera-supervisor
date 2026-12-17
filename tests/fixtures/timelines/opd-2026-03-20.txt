@@ -20,6 +20,7 @@
 03-21 03:28 UT  03-21 00:28 local  sun  -67.2  night_progress_mid
 03-21 06:28 UT  03-21 03:28 local  sun  -36.9  night_progress_late
 03-21 08:31 UT  03-21 05:31 local  sun   -9.0  lock_dome_at_hard_cutoff
+03-21 08:31 UT  03-21 05:31 local  sun   -9.0  close_while_locked_dome
 03-21 08:37 UT  03-21 05:37 local  sun   -7.6  opop_refresh
 03-21 08:37 UT  03-21 05:37 local  sun   -7.6  ssa_refresh
 03-21 09:01 UT  03-21 06:01 local  sun   -1.2  park_telescope_after_flats
