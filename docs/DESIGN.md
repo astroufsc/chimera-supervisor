@@ -139,8 +139,12 @@ Action catalog:
 | `ConfigureScheduler filename` | `action: configure_scheduler, file:` |
 | `StartScheduler`/`StopScheduler` | `action: scheduler, do: start/stop` |
 | `StartRobObs`/`StopRobObs` | `action: robobs, do: start/stop/wake` |
-| `StopAll` | `action: stop_all` |
+| `StopAll` | `action: robobs, do: stop`, `action: scheduler, do: stop`, `action: telescope, do: stop_tracking` and `action: camera, do: abort_exposure`, one response each |
 | `Question` | `action: ask_operator, question:, timeout:` |
+
+Two actions have no legacy form: `action: camera, do: abort_exposure`, and
+`action: procedure, item:`, which calls a response group (see "Engine
+semantics").
 
 Durations accept `"90s"`, `"30m"`, `"2h"`, `"1h30m"`, or bare numbers
 (hours for `offset:`/`for:`, seconds for `timeout:` — matching legacy units).
@@ -278,6 +282,32 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 - `on_error: continue` runs remaining responses even if one fails ("close
   everything you can"); `abort` stops at the first failure ("don't take flats
   if the dome didn't open").
+- An action on a role with several instruments (the domes, telescopes,
+  cameras, schedulers, robobs) tries each one, also after one fails, and
+  then raises one `ActionError` that names each failure as
+  `<role> <n>: <error>`, counted from 1 (`_each` in `core/actions.py`). So
+  a dome that does not answer does not keep the stop from the other domes,
+  and the item is not done and retries. `telescope: stop_tracking` reads
+  `is_tracking()` first and skips a telescope that does not track or that
+  raises `NotImplementedError`, also as the text of a remote exception.
+  `scheduler: stop` reads the state after the stop and fails unless it is
+  `OFF`, `STOP`, `STOPPING` or `SHUTDOWN`: the core scheduler goes from
+  `STOP` through `STOPPING` to `OFF` on its own thread, so these count as
+  stopped. `camera: abort_exposure` calls `abort_exposure()`, which the
+  core camera answers with False at once when no exposure runs.
+- Response groups: an item without `conditions:` is a group, and
+  `action: procedure, item: <group>` calls it. `checklist.call_groups`
+  runs after every load (`load_file`, `load_directory`, `validate`) and
+  replaces each call in `ChecklistItem.responses` with the group's
+  responses, so the engine, the safety loop and its hand-off never see a
+  call. `ChecklistItem.written` keeps the responses as the file writes
+  them, with each call holding a copy of the group's responses, for
+  `to_config` and for `checklist.response_lines`, which `items <item>` and
+  `validate` print. The copies run with the caller's `on_error:` and
+  backoff. A call of a missing item, of an item with conditions, or of an
+  item that calls a group is a load error, so a group never nests and the
+  copy is one level deep. `ProcedureAction.execute` raises, because a
+  call that reaches the engine is a bug of the loader.
 - An item is done only after its responses succeed. When a response fails
   (it raises or reports a failure), the stored status is not written, so the
   item fires again in a later cycle while its conditions hold. With
@@ -338,10 +368,13 @@ that takes long never delays a safety item.
   telescopes, schedulers or robobs only when a safety item has a
   `telescope`, `scheduler` or `robobs` condition. The flag conditions read
   the state store, not the bus.
-- The safety loop runs only the `dome`, `telescope`, `stop_all`, `lock`
-  and `notify` responses of a safety item (`SAFETY_RESPONSES` in
-  `core/engine.py`). The engine hands the other responses, such as
-  `send_photo` and `run_script`, to `Supervisor._hand_off` after them,
+- The safety loop runs only the `dome`, `telescope`, `lock`, `notify`,
+  `robobs: stop`, `scheduler: stop` and `camera: abort_exposure`
+  responses of a safety item, those that a group call copies included
+  (`SAFETY_RESPONSES` in `core/engine.py`, by kind and `do:` value). The
+  engine hands the other responses, such as `robobs: start`,
+  `scheduler: start`, `fan`, `send_photo` and `run_script`, to
+  `Supervisor._hand_off` after them,
   which puts them on the queue of the main loop. With
   `on_error: abort`, a failed response stops the list and nothing is
   handed off. Whether the item is done depends only on the responses of
@@ -366,8 +399,8 @@ that takes long never delays a safety item.
   with no deadline.
 - One lock, `CommandLock` in `core/commands.py`, lets one dome or
   telescope command run at a time, from either loop or a response thread
-  of the main loop. The `dome` and `telescope` actions and the tracking
-  stop of `stop_all` hold it while they command the instruments. The
+  of the main loop. The `dome` and `telescope` actions hold it while they
+  command the instruments. The
   controller makes one lock and puts it on every context as
   `ctx.commands`, so both engines share it, also after a reload. A
   command waits for the command that runs at most `proxy_timeout`
@@ -438,11 +471,21 @@ loop, after the safety items of each cycle. The controller key
   rules with the items. `Runner.decision` keeps the choice of the last
   cycle. An error in the rules is logged once, until a cycle works again,
   and is never raised, so it does not stop the safety loop or its items.
+- The section names two response groups: `stop:` (required), which
+  stops the observing, and `close:` (optional), the steps around the
+  close of the slit. The loader checks that each one is a group of the
+  same directory (`checklist.check_section`).
 - In act mode `Runner` also acts on the safety loop. It broadcasts each
-  change of the action. On the change to `stop` or `close` it runs
-  `stop_all` once (`Runner._stop`). While the action is `close`, it runs
-  `dome: close_slit` in each cycle until the slit of every dome reads
-  closed in the safety snapshot (`Runner._close`). The action holds the
+  change of the action. On the change to `stop` or `close` it runs the
+  `stop:` group once (`Runner._stop`), and on the change to `close` also
+  the `close:` group once (`Runner._close`). It runs them through
+  `safety_engine.run_responses`, so the group responses that the safety
+  loop runs for a safety item run there, and the others go to the main
+  loop as a safety item's hand-off does. A group response that fails is
+  broadcast, and the group runs again only at the next change of the
+  action. While the action is `close`, it runs `dome: close_slit` in each
+  cycle until the slit of every dome reads closed in the safety snapshot
+  (`Runner._close_slit`). The action holds the
   command lock with the priority of a close, reads the slit through the
   command proxy, sends nothing to a slit that reads closed (for example
   one that a safety item closed earlier in the cycle), and sends the close

@@ -131,9 +131,11 @@ never delays them. Two controller keys set it:
   the ``open:`` key of the safety rules, has a ``telescope``, ``scheduler``
   or ``robobs`` condition. The flag conditions read the state store.
 
-The safety loop runs the ``dome``, ``telescope``, ``stop_all``, ``lock``
-and ``notify`` responses of a safety item. It gives the other responses
-(``send_photo``, ``run_script``, ``fan``, ``set_flag`` and the rest) to the
+The safety loop runs these responses of a safety item, and those that a
+group call copies into it: ``dome``, ``telescope``, ``lock``, ``notify``,
+``robobs: stop``, ``scheduler: stop`` and ``camera: abort_exposure``. It
+gives the other responses (``robobs: start``, ``scheduler: start``,
+``send_photo``, ``run_script``, ``fan``, ``set_flag`` and the rest) to the
 main loop, which runs them after the responses of the safety loop, in
 their order. So a ``fan`` listed before the close of the slit switches
 after the close. With ``on_error: abort``, a failed response stops the
@@ -164,9 +166,12 @@ Safety rules
 
 A checklist file may also have a ``safety:`` section at its top level, next
 to ``checklist:``. It is not an item, and not the ``safety: true`` key of an
-item. It gives one rule for each reason to keep the dome closed::
+item. It names the response groups that stop the observing and close the
+dome, and it gives one rule for each reason to keep the dome closed::
 
     safety:
+      stop: stop_observing    # a group (see "Response groups")
+      close: close_down       # optional, a group
       humidity: {close_above: 98, reopen_below: 97, reopen_after: 15m}
       wind:     {close_above: 16, reopen_below: 13, reopen_after: 1h}
       rain:     {close_when: raining, reopen_after: 30m}
@@ -191,6 +196,10 @@ item. It gives one rule for each reason to keep the dome closed::
   below; -90 to 90 for ``sun``).
 * ``action: close`` (the default) closes the dome while the reason holds.
   ``action: stop`` only stops the observing, and the dome stays open.
+* ``stop:`` is required. It names the group that stops the observing.
+  ``close:`` names a group that the rules run when they close, for the
+  steps around the close of the slit (fans, mirror covers). Both must be
+  groups of the same directory.
 * Only one file in ``checklist_dir`` may have the section.
   ``chimera-supervisor validate`` checks the section and gives its number of
   reasons.
@@ -207,9 +216,14 @@ The controller key ``safety_rules`` says what the rules do:
   the items.
 * ``act``: the rules log the same lines, and they act. Each change of the
   action is broadcast. When the action becomes ``stop`` or ``close``, the
-  rules stop the observing once, with ``stop_all``. While it is ``close``,
-  they run ``dome: close_slit`` in each safety cycle, until the slit of
-  every dome reads closed in the safety snapshot. Like any close, it holds
+  rules run the ``stop:`` group once. When it becomes ``close``, they also
+  run the ``close:`` group once. The safety loop runs the group responses
+  that it runs for a safety item, and gives the others to the main loop,
+  as it does for a safety item. A group response that fails is broadcast,
+  and the group does not run again until the action changes again. While
+  the action is ``close``, the rules also run ``dome: close_slit`` in each
+  safety cycle, until the slit of every dome reads closed in the safety
+  snapshot. Like any close, it holds
   the command lock, goes before the other waiting commands, sends nothing
   to a slit that reads closed, and sends the close when the slit cannot be
   read. After a close that fails, the next try waits 1, 2, 4 and then 8
@@ -545,6 +559,13 @@ snapshot of the cycle::
 Actions
 -------
 
+An action that acts on several instruments of its role (the domes, the
+telescopes, the cameras, the schedulers, robobs) tries each one, also after
+one of them fails. Then it fails with one error that names each failure, as
+``dome 2: ...``, counted from 1 in the order of the controller's
+configuration. The item is then not done, and it runs again after its
+backoff.
+
 ``dome``::
 
     - action: dome
@@ -568,7 +589,8 @@ Actions
       az: 89
 
   ``open_cover`` is refused while the telescope or the site holds a lock
-  key.
+  key. ``stop_tracking`` skips a telescope that does not track and a
+  telescope that does not implement the call.
 
 ``fan`` / ``lamp`` — any chimera switch by location::
 
@@ -623,16 +645,75 @@ about it when it actually fails::
       timeout: 30s
       quiet: true
 
-``scheduler`` / ``robobs`` / ``stop_all`` / ``configure_scheduler``::
+``scheduler`` / ``robobs`` / ``camera`` / ``configure_scheduler``::
 
     - action: scheduler
       do: start                # start|stop
     - action: robobs
       do: start                # start|stop|wake (start also wakes)
-    - action: stop_all         # stop robobs, stop scheduler,
-                               # stop telescope tracking
+    - action: camera
+      do: abort_exposure
     - action: configure_scheduler
       file: /path/to/queue.yaml  # chimera-sched YAML; replaces the queue
+
+  After its stop, ``scheduler: stop`` reads the scheduler state. It fails
+  when the state is not ``OFF``, ``STOP``, ``STOPPING`` or ``SHUTDOWN``, or
+  when it cannot be read. ``robobs`` fails when no robobs is configured.
+  ``camera: abort_exposure`` aborts the exposure of each camera, and a
+  camera that does not expose has nothing to abort.
+
+``procedure``::
+
+    - action: procedure
+      item: stop_observing     # the name of a response group
+
+  Runs the responses of a response group, in its place in the list (see
+  "Response groups" below).
+
+Response groups
+---------------
+
+A response group is a checklist item without ``conditions:``, which other
+items call with ``action: procedure``. Use ``menu: false`` for a group that
+the operator does not run by hand::
+
+    checklist:
+      stop_observing:
+        menu: false
+        responses:
+          - action: robobs
+            do: stop
+          - action: scheduler
+            do: stop
+          - action: telescope
+            do: stop_tracking
+          - action: camera
+            do: abort_exposure
+      close_on_wind:
+        conditions:
+          - condition: wind_speed
+            above: 16
+        responses:
+          - action: procedure
+            item: stop_observing
+          - action: dome
+            do: close_slit
+
+When the files load, each call is replaced with a copy of the group's
+responses. So the item runs them as its own responses, with its own
+``on_error:``, and the safety loop runs the copies of a safety item as it
+runs its other responses. The group must be an item of the same
+directory. ``chimera-supervisor validate`` looks for it in the files of that
+directory that it is given. These are load errors:
+
+* a call of an item that does not exist,
+* a call of an item with ``conditions:``,
+* a call of an item that calls a group itself. A group cannot call a group,
+  so an item that needs two groups calls both, one after the other.
+
+``chimera-supervisor items <item>`` gives the responses of an item, each
+call followed by the responses that it copies, and ``chimera-supervisor
+validate`` gives each group with the items that call it.
 
 Event hooks
 -----------

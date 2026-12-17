@@ -27,7 +27,9 @@ from .fakes import FakeDome, FakeWeatherStation, make_context
 def make_engine(document, ctx=None):
     ctx = ctx or make_context()
     engine = Engine(ctx=ctx, store=ctx.flags)
-    engine.load(checklist.parse_document(yaml.safe_load(document), "test"))
+    items = checklist.parse_document(yaml.safe_load(document), "test")
+    checklist.call_groups(items)
+    engine.load(items)
     return engine, ctx
 
 
@@ -128,27 +130,31 @@ def test_failed_close_command(how):
     assert ctx.flags.get_flag("dome") == Flag.READY
 
 
-def test_hung_telescope_command_is_not_an_action_error():
-    """Telescope commands other than park and unpark are not wrapped: the
-    proxy's timeout reaches the engine as it is."""
+def test_hung_telescope_command_is_an_action_error_that_names_the_telescope():
+    """The proxy's timeout of a telescope command reaches the engine as the
+    failure of that telescope."""
     ctx = make_context()
     ctx.telescopes[0].hang("close_cover")
-    with pytest.raises(RequestTimeoutException):
+    with pytest.raises(ActionError, match="telescope 1: no response for close_cover"):
         parse_action({"action": "telescope", "do": "close_cover"}, "test").execute(ctx)
 
 
-def test_stop_all_tries_every_step_when_each_one_hangs():
-    ctx = make_context()
-    robobs, scheduler, telescope = ctx.robobs[0], ctx.schedulers[0], ctx.telescopes[0]
+def test_a_stop_group_tries_every_step_when_each_one_hangs():
+    """The item fails, so the backoff runs the stop again."""
+    engine, ctx = make_engine(STOP_OBSERVING + "close:\n  responses:\n" + CALL)
+    robobs, scheduler = ctx.robobs[0], ctx.schedulers[0]
+    telescope, camera = ctx.telescopes[0], ctx.cameras[0]
     robobs.hang("stop")
     scheduler.hang("stop")
     telescope.hang("is_tracking")
+    camera.hang("abort_exposure")
 
-    parse_action({"action": "stop_all"}, "test").execute(ctx)
+    assert engine.run_responses(engine.item("close")) is False
 
     assert robobs.failed == ["stop"]
     assert scheduler.failed == ["stop"]
     assert telescope.failed == ["is_tracking"]
+    assert camera.failed == ["abort_exposure"]
     # no flag records the stop
     assert ctx.flags.get_flag("robobs") == Flag.READY
     assert ctx.flags.get_flag("scheduler") == Flag.READY
@@ -158,7 +164,27 @@ def test_stop_all_tries_every_step_when_each_one_hangs():
 # the engine
 # ----------------------------------------------------------------------
 
-CLOSE_ON_HUMIDITY = """
+STOP_OBSERVING = """
+stop_observing:
+  responses:
+    - action: robobs
+      do: stop
+    - action: scheduler
+      do: stop
+    - action: telescope
+      do: stop_tracking
+    - action: camera
+      do: abort_exposure
+"""
+
+CALL = """\
+    - action: procedure
+      item: stop_observing
+"""
+
+CLOSE_ON_HUMIDITY = (
+    STOP_OBSERVING
+    + """
 close_on_humidity:
   safety: true
   conditions:
@@ -168,7 +194,9 @@ close_on_humidity:
       instrument: dome
       not_locked_with_key: humidity
   responses:
-    - action: stop_all
+"""
+    + CALL
+    + """\
     - action: telescope
       do: close_cover
     - action: dome
@@ -177,6 +205,7 @@ close_on_humidity:
       instrument: dome
       key: humidity
 """
+)
 
 CLOSE_WHILE_LOCKED = """
 close_while_locked:

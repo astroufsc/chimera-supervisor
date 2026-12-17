@@ -5,10 +5,14 @@
 closed, one rule for each weather limit and for the sun.
 
 A checklist file may have a ``safety:`` mapping at its top level, next to
-its items.  Each key names a reason, and its value says when the reason
-starts and when it ends::
+its items.  The key ``stop:`` names the group (see core.checklist) that
+stops the observing, and the optional key ``close:`` the group that closes
+the observatory; the other keys name reasons, and the value of each says
+when the reason starts and when it ends::
 
     safety:
+      stop: stop_observing
+      close: close_down
       humidity: {close_above: 98, reopen_below: 97, reopen_after: 15m}
       wind:     {close_above: 16, reopen_below: 13, reopen_after: 1h}
       rain:     {close_when: raining, reopen_after: 30m}
@@ -64,6 +68,9 @@ REASONS: dict[str, tuple[str, str | None]] = {
 #: what a reason does while it holds
 ACTIONS = {"close", "stop"}
 
+#: the keys of the section that are not reasons
+KEYS = {"stop", "close", "open"}
+
 
 @dataclass(frozen=True)
 class Reason:
@@ -100,6 +107,12 @@ class Rules:
     source: str = ""
     #: when the rules open the dome; None: they never open it
     open: "Open | None" = None
+    #: the group that the rules run when the action changes to stop or
+    #: close
+    stop: str | None = None
+    #: the group that the rules also run when the action changes to close;
+    #: None: they only close the slit
+    close: str | None = None
 
 
 @dataclass(frozen=True)
@@ -209,14 +222,25 @@ def parse_section(cfg: object, source: str) -> Rules:
         raise ConfigError(
             f"{SECTION}: expected a mapping of reasons, got {cfg!r}", source=source
         )
+    if "stop" not in cfg:
+        raise ConfigError(
+            f"{SECTION}: missing 'stop:', the group that stops the observing",
+            source=source,
+        )
     return Rules(
         reasons=tuple(
             parse_reason(str(name), value, source)
             for name, value in cfg.items()
-            if name != "open"
+            if name not in KEYS
         ),
         source=source,
         open=parse_open(cfg["open"], source) if "open" in cfg else None,
+        stop=as_str(cfg["stop"], kind=SECTION, key="stop", source=source),
+        close=(
+            as_str(cfg["close"], kind=SECTION, key="close", source=source)
+            if "close" in cfg
+            else None
+        ),
     )
 
 

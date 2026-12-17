@@ -7,7 +7,7 @@ from chimera_supervisor.core.actions import parse_action
 from chimera_supervisor.core.exceptions import ActionError, ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 
-from .fakes import make_context
+from .fakes import FakeCamera, FakeDome, FakeStartStop, FakeTelescope, make_context
 
 
 def run(cfg, ctx):
@@ -353,13 +353,99 @@ def test_robobs_start_wakes_it():
     assert ctx.robobs[0].calls[-1] == "stop"
 
 
-def test_stop_all_stops_everything_despite_errors():
+def test_an_action_tries_each_instrument_and_names_each_failure():
     ctx = make_context()
-    ctx.telescopes[0].tracking = True
-    run({"action": "stop_all"}, ctx)
-    assert ctx.robobs[0].calls == ["stop"]
-    assert ctx.schedulers[0].calls == ["stop"]
-    assert not ctx.telescopes[0].tracking
+    ctx.domes = [FakeDome(), FakeDome(), FakeDome()]
+    for dome in ctx.domes:
+        dome.slit_open = True
+    ctx.domes[0].fail("close_slit", RuntimeError("no answer"))
+    ctx.domes[2].fail("is_slit_open", RuntimeError("bus error"))
+    ctx.domes[2].fail("close_slit", RuntimeError("motor fault"))
+    with pytest.raises(ActionError) as raised:
+        run({"action": "dome", "do": "close_slit"}, ctx)
+    assert str(raised.value) == (
+        "dome 1: could not close dome slit: no answer; "
+        "dome 3: could not close dome slit: motor fault"
+    )
+    # the dome between them still closed
+    assert not ctx.domes[1].slit_open
+
+    ctx.telescopes = [FakeTelescope(), FakeTelescope()]
+    ctx.telescopes[0].hang("close_cover")
+    with pytest.raises(ActionError, match="^telescope 1: no response for close_cover$"):
+        run({"action": "telescope", "do": "close_cover"}, ctx)
+    assert ctx.telescopes[1].calls == ["close_cover"]
+
+
+def test_stop_tracking_skips_a_telescope_that_does_not_track_or_cannot():
+    ctx = make_context()
+    idle, tracking, unable, remote = (FakeTelescope() for _ in range(4))
+    tracking.tracking = True
+    unable.fail("is_tracking", NotImplementedError())
+    # a proxy raises a remote error as an Exception named by its class
+    remote.tracking = True
+    remote.fail("stop_tracking", Exception("NotImplementedError:  (traceback=...)"))
+    ctx.telescopes = [idle, tracking, unable, remote]
+    run({"action": "telescope", "do": "stop_tracking"}, ctx)
+    assert idle.calls == [] and tracking.calls == ["stop_tracking"]
+    assert not tracking.tracking
+    assert ctx.notifier.messages == ["Stopping telescope tracking."] * 2
+
+    # any other error is a failure
+    broken = FakeTelescope()
+    broken.fail("is_tracking", RuntimeError("bus error"))
+    ctx.telescopes = [broken]
+    with pytest.raises(ActionError, match="telescope 1: bus error"):
+        run({"action": "telescope", "do": "stop_tracking"}, ctx)
+
+
+@pytest.mark.parametrize("state", ["OFF", "STOP", "STOPPING", "SHUTDOWN"])
+def test_a_scheduler_stop_counts_these_states_as_stopped(state):
+    ctx = make_context()
+    scheduler = ctx.schedulers[0]
+    scheduler.stuck, scheduler.status = True, state
+    run({"action": "scheduler", "do": "stop"}, ctx)
+    assert scheduler.calls == ["stop"]
+
+
+@pytest.mark.parametrize("state", ["START", "IDLE", "BUSY"])
+def test_a_scheduler_stop_fails_while_a_scheduler_still_runs(state):
+    ctx = make_context()
+    stuck = FakeStartStop()
+    stuck.stuck, stuck.status = True, state
+    ctx.schedulers = [stuck, FakeStartStop()]
+    with pytest.raises(
+        ActionError, match=f"^scheduler 1: still {state} after the stop$"
+    ):
+        run({"action": "scheduler", "do": "stop"}, ctx)
+    # the second scheduler was still stopped
+    assert ctx.schedulers[1].calls == ["stop"]
+
+
+def test_a_scheduler_state_that_cannot_be_read_fails_the_stop():
+    ctx = make_context()
+    ctx.schedulers[0].hang("state")
+    with pytest.raises(ActionError, match="scheduler 1: no response for state"):
+        run({"action": "scheduler", "do": "stop"}, ctx)
+
+
+def test_the_camera_aborts_an_exposure():
+    ctx = make_context()
+    idle, exposing, broken = FakeCamera(), FakeCamera(), FakeCamera()
+    exposing.exposing = True
+    broken.fail("abort_exposure", RuntimeError("no answer"))
+    ctx.cameras = [idle, broken, exposing]
+    with pytest.raises(ActionError, match="^camera 2: no answer$"):
+        run({"action": "camera", "do": "abort_exposure"}, ctx)
+    # a camera that does not expose gets the call, and nothing is said
+    assert idle.calls == ["abort_exposure"]
+    assert not exposing.exposing
+    assert ctx.notifier.messages == ["Camera exposure aborted."]
+
+
+def test_the_camera_action_takes_only_abort_exposure():
+    with pytest.raises(ConfigError, match="expected one of"):
+        parse_action({"action": "camera", "do": "expose"}, "test")
 
 
 def test_ask_operator_action_broadcasts_answer():
@@ -409,9 +495,8 @@ def test_robobs_start_refuses_while_dome_locked():
     assert ctx.robobs[0].calls == ["start", "wake"]
 
 
-def test_stop_all_keeps_going_after_a_failing_robobs():
-    """The docstring promises "it always tries every step": one robobs that
-    raises does not skip the others."""
+def test_a_robobs_stop_keeps_going_after_a_failing_robobs():
+    """One robobs that raises does not leave the next one running."""
 
     class BrokenRobobs:
         def stop(self):
@@ -421,9 +506,12 @@ def test_stop_all_keeps_going_after_a_failing_robobs():
     good = ctx.robobs[0]
     ctx.robobs = [BrokenRobobs(), good]
 
-    run({"action": "stop_all"}, ctx)  # never raises
+    with pytest.raises(
+        ActionError, match="^robobs 1: could not stop robobs: proxy is wedged$"
+    ):
+        run({"action": "robobs", "do": "stop"}, ctx)
 
-    assert "stop" in good.calls  # the second controller was still stopped
+    assert good.calls == ["stop"]  # the second controller was still stopped
 
 
 def test_a_failed_robobs_stop_raises():

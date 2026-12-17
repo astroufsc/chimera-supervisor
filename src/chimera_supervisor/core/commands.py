@@ -4,9 +4,9 @@
 """One lock for the dome and telescope commands of every thread.
 
 The safety loop, the main loop and the response threads of the main loop
-all command the same dome and telescope.  The ``dome``, ``telescope`` and
-``stop_all`` actions hold :class:`CommandLock` while they command them, so
-that two commands never drive the instruments at the same time.
+all command the same dome and telescope.  The ``dome`` and ``telescope``
+actions hold :class:`CommandLock` while they command them, so that two
+commands never drive the instruments at the same time.
 """
 
 import contextlib
