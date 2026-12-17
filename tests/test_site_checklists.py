@@ -2,20 +2,22 @@
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
 """The site checklists in tests/fixtures/sites/ load with the real loader,
-mark their safety items, and close an open dome under every lock key that
-requires a closed dome.
+mark their safety items, close an open dome under every lock key that
+requires a closed dome, and have the safety rules of the weather items.
 
 The fixtures are sanitized copies made by tests/fixtures/sites/refresh.py.
 When a refresh adds or removes items, update the counts here.
 """
 
 import collections
+import datetime
 import pathlib
 
 import pytest
 
 from chimera_supervisor.core.checklist import load_directory
 from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.rules import Reason
 from chimera_supervisor.persistence.state import StateStore
 
 from .fakes import make_context
@@ -92,7 +94,7 @@ def test_site_checklist_loads(site):
     per_file, automatic = EXPECTED[site]
     directory = SITES / site
 
-    items = load_directory(directory)
+    items = load_directory(directory).items
 
     counts = collections.Counter(pathlib.Path(item.source).name for item in items)
     assert dict(counts) == per_file
@@ -133,7 +135,7 @@ OPEN_DOME_KEYS = {
 
 @pytest.mark.parametrize("site", sorted(SAFETY))
 def test_site_safety_items(site):
-    items = load_directory(SITES / site)
+    items = load_directory(SITES / site).items
     assert sorted(item.name for item in items if item.safety) == SAFETY[site]
 
 
@@ -142,7 +144,7 @@ def close_while_locked(site, instrument, key):
     open and one key held; return whether the dome is open after it."""
     items = [
         item
-        for item in load_directory(SITES / site)
+        for item in load_directory(SITES / site).items
         if item.name.startswith("close_while_locked")
     ]
     ctx = make_context()
@@ -168,3 +170,44 @@ def test_close_while_locked_closes_for_each_key(site, instrument, key):
 )
 def test_close_while_locked_leaves_the_dome_open(site, instrument, key):
     assert close_while_locked(site, instrument, key)
+
+
+MINUTES = datetime.timedelta(minutes=1)
+
+#: the file with the safety section, and its rules: the close limit of the
+#: close items, and the reopen limit and delay of the unlock items
+RULES = {
+    "opd": (
+        "weather.yaml",
+        (
+            Reason("humidity", close=98, reopen=97, reopen_after=15 * MINUTES),
+            Reason("wind", close=16, reopen=13, reopen_after=60 * MINUTES),
+            Reason("rain", reopen_after=30 * MINUTES),
+            Reason(
+                "transparency",
+                close=35,
+                reopen=40,
+                reopen_after=15 * MINUTES,
+                action="stop",
+            ),
+        ),
+    ),
+    "t80s": (
+        "production.yaml",
+        (
+            Reason("humidity", close=85, reopen=70, reopen_after=30 * MINUTES),
+            Reason("dew_gap", close=4, reopen=5, reopen_after=30 * MINUTES),
+            Reason("wind", close=16, reopen=13, reopen_after=60 * MINUTES),
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("site", sorted(RULES))
+def test_site_safety_rules(site):
+    name, reasons = RULES[site]
+    section = load_directory(SITES / site).rules
+    assert pathlib.Path(section.source).name == name
+    assert section.reasons == reasons
+    # shadow mode needs no open procedure
+    assert section.open is None

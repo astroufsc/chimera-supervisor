@@ -23,7 +23,7 @@ import sys
 
 import yaml
 
-from chimera_supervisor.core import checklist, legacy
+from chimera_supervisor.core import checklist, legacy, rules
 from chimera_supervisor.core.exceptions import ConfigError
 
 EXAMPLE = """\
@@ -110,6 +110,9 @@ def cmd_validate(args) -> int:
     """Validate checklist files (new format; legacy files are validated
     through the converter and reported as needing migration)."""
     failures = 0
+    # directory -> the files in it with a safety section: the supervisor
+    # loads one directory, and only one of its files may have the section
+    sections: dict[pathlib.Path, list[pathlib.Path]] = {}
     paths: list[pathlib.Path] = []
     for target in args.paths:
         path = pathlib.Path(target)
@@ -137,11 +140,23 @@ def cmd_validate(args) -> int:
                     print(f"      warning: {warning}")
             else:
                 items = checklist.parse_document(doc, str(path))
+                section = rules.read_section(doc, str(path))
                 safety = sum(1 for item in items if item.safety)
                 note = f"{len(items)} item(s), {safety} safety"
+                if section is not None:
+                    note += f", safety section of {len(section.reasons)} reason(s)"
+                    sections.setdefault(path.parent.resolve(), []).append(path)
             print(f"OK    {path}: {note}")
         except ConfigError as e:
             print(f"FAIL  {path}: {e}")
+            failures += 1
+
+    for found in sections.values():
+        if len(found) > 1:
+            print(
+                f"FAIL  only one file of a directory may have a {rules.SECTION!r} "
+                "section: " + ", ".join(map(str, found))
+            )
             failures += 1
 
     if failures:
