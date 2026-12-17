@@ -22,7 +22,8 @@ checklist:
     # closetelescope ParkTelescope
     description: Stop, close and park everything (manual)
     responses:
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: fan
         do: switch_off
         fan: /FakeFan/fake
@@ -40,7 +41,8 @@ checklist:
     # operatorLock OperatorLock
     description: Full shutdown and lock the dome with the operator key (manual)
     responses:
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: fan
         do: switch_off
         fan: /FakeFan/fake

@@ -83,7 +83,8 @@ checklist:
       instrument: dome
       not_locked_with_key: sunup
     responses:
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
     - action: dome
       do: close_slit
     - action: lock
@@ -118,7 +119,8 @@ checklist:
       instrument: dome
       not_locked_with_key: sunup
     responses:
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
     - action: dome
       do: close_slit
     - action: lock

@@ -16,7 +16,7 @@ from chimera_supervisor.notification import RecordingNotifier
 
 from .fakes import FakeSite
 
-GOOD = "{name}:\n  responses:\n    - action: stop_all\n"
+GOOD = "{name}:\n  responses:\n    - action: robobs\n      do: stop\n"
 
 #: an automatic item: true while the sun is up at the fake site
 SUN_UP = """
@@ -58,7 +58,8 @@ def test_an_impossible_date_is_a_config_error_with_the_file_name(tmp_path):
     # yaml.safe_load() reads 2026-02-30 as a date and raises a plain ValueError
     path = tmp_path / "dates.yaml"
     path.write_text(
-        "x:\n  description: 2026-02-30\n  responses:\n    - action: stop_all\n"
+        "x:\n  description: 2026-02-30\n"
+        "  responses:\n    - action: robobs\n      do: stop\n"
     )
     # the text of the ValueError differs between Python versions
     with pytest.raises(ConfigError, match="dates.yaml: invalid YAML value"):
@@ -69,7 +70,8 @@ def test_validate_reports_an_impossible_date_as_a_failed_file(tmp_path, capsys):
     from chimera_supervisor.cli.supervisor import main
 
     (tmp_path / "dates.yaml").write_text(
-        "x:\n  description: 2026-02-30\n  responses:\n    - action: stop_all\n"
+        "x:\n  description: 2026-02-30\n"
+        "  responses:\n    - action: robobs\n      do: stop\n"
     )
     (tmp_path / "good.yaml").write_text(GOOD.format(name="y"))
 
@@ -103,7 +105,7 @@ def test_a_key_written_twice_inside_an_item_is_an_error_of_its_file(tmp_path):
     path = tmp_path / "weather.yaml"
     path.write_text(
         "close_on_rain:\n  active: true\n  active: false\n"
-        "  responses:\n    - action: stop_all\n"
+        "  responses:\n    - action: robobs\n      do: stop\n"
     )
     with pytest.raises(ConfigError, match="weather.yaml: .*duplicate key 'active'"):
         checklist.load_file(path)
@@ -113,7 +115,8 @@ def test_a_merged_key_may_be_written_again(tmp_path):
     # a key that comes in through ``<<`` is a default that the mapping can set
     path = tmp_path / "weather.yaml"
     path.write_text(
-        "base: &base\n  active: false\n  responses:\n    - action: stop_all\n"
+        "base: &base\n  active: false\n"
+        "  responses:\n    - action: robobs\n      do: stop\n"
         "close_on_rain:\n  <<: *base\n  active: true\n"
     )
     items = {item.name: item for item in checklist.load_file(path)}

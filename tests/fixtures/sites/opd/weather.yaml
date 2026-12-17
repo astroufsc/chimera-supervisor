@@ -1,6 +1,7 @@
 # Sanitized copy of checklist/weather.yaml from the lna40 repository.
 # Made by tests/fixtures/sites/refresh.py: do not edit by hand.
 safety:
+  stop: stop_observing
   humidity:
     close_above: 98
     reopen_below: 97
@@ -18,6 +19,18 @@ safety:
     reopen_after: 15m
     action: stop
 checklist:
+  stop_observing:
+    description: Stop robobs, the scheduler, the tracking and the exposure.
+    menu: false
+    responses:
+    - action: robobs
+      do: stop
+    - action: scheduler
+      do: stop
+    - action: telescope
+      do: stop_tracking
+    - action: camera
+      do: abort_exposure
   close_on_rain:
     description: Rain with the dome open -> close, stop and lock the site (key rain)
     safety: true
@@ -32,7 +45,8 @@ checklist:
     responses:
     - action: dome
       do: close_slit
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
     - action: lock
       instrument: site
       key: rain
@@ -88,7 +102,8 @@ checklist:
     responses:
     - action: dome
       do: close_slit
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
     - action: lock
       instrument: dome
       key: humidity
@@ -145,7 +160,8 @@ checklist:
       instrument: dome
       not_locked_with_key: wind
     responses:
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
     - action: dome
       do: close_slit
     - action: lock
@@ -222,7 +238,8 @@ checklist:
     - action: lock
       instrument: site
       key: transparency
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
     - action: telescope
       do: unpark
     - action: send_photo
