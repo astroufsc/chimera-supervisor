@@ -6,6 +6,10 @@
 # sunrise_twilight_end    06-22 08:48 UT  06-22 05:48 local
 # sunrise                 06-22 09:41 UT  06-22 06:41 local
 06-21 15:00 UT  06-21 12:00 local  sun  +44.0  lock_dome_on_sunrise
+06-21 15:00 UT  06-21 12:00 local  sun  +44.0  safety rules: close (humidity, wind, rain, transparency)
+06-21 15:15 UT  06-21 12:15 local  sun  +44.0  safety rules: close (wind, rain)
+06-21 15:30 UT  06-21 12:30 local  sun  +43.6  safety rules: close (wind)
+06-21 16:00 UT  06-21 13:00 local  sun  +42.1  safety rules: open-allowed
 06-21 17:27 UT  06-21 14:27 local  sun  +32.4  test_lamp_on_evening
 06-21 17:33 UT  06-21 14:33 local  sun  +31.5  test_lamp_off_evening
 06-21 19:27 UT  06-21 16:27 local  sun  +11.4  disk_space_check
