@@ -5,10 +5,12 @@
 # sunrise_twilight_begin  03-21 07:50 UT  03-21 04:50 local
 # sunrise_twilight_end    03-21 08:16 UT  03-21 05:16 local
 # sunrise                 03-21 09:06 UT  03-21 06:06 local
-03-20 15:00 UT  03-20 12:00 local  sun  +67.3  open_dome_at_sunset
+03-20 15:00 UT  03-20 12:00 local  sun  +67.3  lock_dome_on_sunrise
 03-20 18:14 UT  03-20 15:14 local  sun  +39.8  test_lamp_on_evening
 03-20 18:20 UT  03-20 15:20 local  sun  +38.5  test_lamp_off_evening
 03-20 20:14 UT  03-20 17:14 local  sun  +12.9  disk_space_check
+03-20 20:14 UT  03-20 17:14 local  sun  +12.9  unlock_dome_on_sunset
+03-20 20:14 UT  03-20 17:14 local  sun  +12.9  open_dome_at_sunset
 03-20 20:14 UT  03-20 17:14 local  sun  +12.9  gps_time_check
 03-20 20:14 UT  03-20 17:14 local  sun  +12.9  tonight_queue_check
 03-20 23:14 UT  03-20 20:14 local  sun  -28.6  qc_pass_early
@@ -16,9 +18,10 @@
 03-21 02:14 UT  03-20 23:14 local  sun  -63.9  qc_pass_middle
 03-21 03:29 UT  03-21 00:29 local  sun  -67.2  night_progress_mid
 03-21 06:29 UT  03-21 03:29 local  sun  -36.7  night_progress_late
-03-21 08:31 UT  03-21 05:31 local  sun   -9.0  lock_dome_at_hard_cutoff
-03-21 08:31 UT  03-21 05:31 local  sun   -9.0  close_while_locked_dome
+03-21 08:36 UT  03-21 05:36 local  sun   -7.8  lock_dome_at_hard_cutoff
+03-21 08:36 UT  03-21 05:36 local  sun   -7.8  close_while_locked_dome
 03-21 08:37 UT  03-21 05:37 local  sun   -7.6  opop_refresh
 03-21 08:37 UT  03-21 05:37 local  sun   -7.6  ssa_refresh
 03-21 09:01 UT  03-21 06:01 local  sun   -1.2  park_telescope_after_flats
 03-21 09:37 UT  03-21 06:37 local  sun   +6.4  qc_pass_final
+03-21 09:37 UT  03-21 06:37 local  sun   +6.4  make_queue
