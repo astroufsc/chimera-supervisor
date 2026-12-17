@@ -16,6 +16,7 @@ checklist:
       flag: ready
   weather_station_stale:
     description: OPD station data stale -> stop observing, close and lock
+    safety: true
     conditions:
     - condition: weather_station
       station: 0

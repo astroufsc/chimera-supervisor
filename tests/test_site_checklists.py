@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
-"""The site checklists in tests/fixtures/sites/ load with the real loader.
+"""The site checklists in tests/fixtures/sites/ load with the real loader,
+mark their safety items, and close an open dome under every lock key that
+requires a closed dome.
 
 The fixtures are sanitized copies made by tests/fixtures/sites/refresh.py.
 When a refresh adds or removes items, update the counts here.
@@ -16,6 +18,8 @@ from chimera_supervisor.core.checklist import load_directory
 from chimera_supervisor.core.engine import Engine
 from chimera_supervisor.persistence.state import StateStore
 
+from .fakes import make_context
+
 SITES = pathlib.Path(__file__).parent / "fixtures" / "sites"
 
 #: items per file, and how many of them run by themselves
@@ -25,7 +29,7 @@ EXPECTED = {
             "disk_space.yaml": 1,
             "dome_checks.yaml": 2,
             "night_progress.yaml": 3,
-            "open_close.yaml": 5,
+            "open_close.yaml": 7,
             "operator_procedures.yaml": 7,
             "opop_refresh.yaml": 1,
             "qc.yaml": 4,
@@ -37,9 +41,43 @@ EXPECTED = {
             "tonight_queue.yaml": 1,
             "weather.yaml": 12,
         },
-        38,
+        40,
     ),
-    "t80s": ({"production.yaml": 53}, 35),
+    "t80s": ({"production.yaml": 55}, 37),
+}
+
+#: the items marked ``safety: true``, active or not
+SAFETY = {
+    "opd": [
+        "close_on_humidity",
+        "close_on_rain",
+        "close_on_wind",
+        "close_while_locked_dome",
+        "close_while_locked_site",
+        "lock_dome_at_hard_cutoff",
+        "lock_dome_on_sunrise",
+        "lock_on_humidity",
+        "lock_on_rain",
+        "transparency_lock_day",
+        "transparency_lock_night",
+        "weather_station_stale",
+    ],
+    "t80s": [
+        "CloseOnDew",
+        "CloseOnDew_2",
+        "CloseOnHumidity",
+        "CloseOnWind",
+        "CloseOnWind_2",
+        "CloseOnWind_3",
+        "DailightCloseOnDew",
+        "DailightCloseOnHumidity",
+        "DailightOnWind",
+        "DailightOnWind_2",
+        "DailightTransparencyLock",
+        "LockDomeOnSunrise",
+        "close_while_locked_dome",
+        "close_while_locked_site",
+    ],
 }
 
 
@@ -64,3 +102,69 @@ def test_site_checklist_loads(site):
     engine = Engine(ctx=None, store=StateStore(":memory:"))
     engine.load(items)
     assert len(engine.items) == sum(per_file.values())
+
+
+#: (instrument, lock key) pairs that require a closed dome
+CLOSED_DOME_KEYS = {
+    "opd": [
+        ("dome", "sunup"),
+        ("dome", "operator"),
+        ("dome", "weather_stale"),
+        ("dome", "humidity"),
+        ("dome", "wind"),
+        ("site", "rain"),
+    ],
+    "t80s": [
+        ("dome", "sunup"),
+        ("dome", "operator"),
+        ("dome", "humidity"),
+        ("dome", "dew"),
+        ("dome", "wind"),
+        ("site", "transparency"),
+    ],
+}
+
+#: (instrument, lock key) pairs under which the dome stays open on purpose
+OPEN_DOME_KEYS = {
+    "opd": [("dome", "manual"), ("site", "transparency")],
+    "t80s": [("dome", "commissioning")],
+}
+
+
+@pytest.mark.parametrize("site", sorted(SAFETY))
+def test_site_safety_items(site):
+    items = load_directory(SITES / site)
+    assert sorted(item.name for item in items if item.safety) == SAFETY[site]
+
+
+def close_while_locked(site, instrument, key):
+    """Run the site's close_while_locked items for one cycle with the dome
+    open and one key held; return whether the dome is open after it."""
+    items = [
+        item
+        for item in load_directory(SITES / site)
+        if item.name.startswith("close_while_locked")
+    ]
+    ctx = make_context()
+    engine = Engine(ctx=ctx, store=ctx.flags)
+    engine.load(items)
+    ctx.domes[0].slit_open = True
+    ctx.flags.lock(instrument, key)
+    engine.run_cycle()
+    return ctx.domes[0].slit_open
+
+
+@pytest.mark.parametrize(
+    "site, instrument, key",
+    [(site, *pair) for site, pairs in CLOSED_DOME_KEYS.items() for pair in pairs],
+)
+def test_close_while_locked_closes_for_each_key(site, instrument, key):
+    assert not close_while_locked(site, instrument, key)
+
+
+@pytest.mark.parametrize(
+    "site, instrument, key",
+    [(site, *pair) for site, pairs in OPEN_DOME_KEYS.items() for pair in pairs],
+)
+def test_close_while_locked_leaves_the_dome_open(site, instrument, key):
+    assert close_while_locked(site, instrument, key)

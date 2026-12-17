@@ -46,6 +46,7 @@ _ITEM_KEYS = {
     "menu",
     "run",
     "on_error",
+    "safety",
     "conditions",
     "responses",
 }
@@ -75,6 +76,9 @@ class ChecklistItem:
     #: "continue": run remaining responses even if one fails (close-down
     #: lists); "abort": stop at the first failing response (open-up lists).
     on_error: str = "continue"
+    #: a safety item counts an unknown condition result as a pass, and it
+    #: fires the first time its conditions hold (see the engine).
+    safety: bool = False
     #: where this item was defined (file path), for error messages
     source: str = ""
 
@@ -105,6 +109,8 @@ class ChecklistItem:
             out["run"] = self.run
         if self.on_error != "continue":
             out["on_error"] = self.on_error
+        if self.safety:
+            out["safety"] = True
         if self.conditions:
             out["conditions"] = [condition.to_config() for condition in self.conditions]
         out["responses"] = [response.to_config() for response in self.responses]
@@ -150,6 +156,9 @@ def parse_item(name: str, cfg: object, source: str) -> ChecklistItem:
             kind=f"item {name!r}",
             key="on_error",
             source=source,
+        ),
+        safety=as_bool(
+            cfg.get("safety", False), kind=f"item {name!r}", key="safety", source=source
         ),
         conditions=[parse_condition(c, where) for c in conditions_cfg],
         responses=[parse_action(r, where) for r in responses_cfg],

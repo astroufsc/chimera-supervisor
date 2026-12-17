@@ -227,15 +227,51 @@ condition_state(item TEXT, index INTEGER, since TEXT, PRIMARY KEY(item, index))
 
 Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 
-## Engine semantics (unchanged, now documented)
+## Engine semantics
 
-- Conditions are evaluated in order; first failure stops the item (short-circuit AND).
-- Responses fire when all conditions pass AND (item is `run: always` or the
-  aggregate status flipped false→true since the last evaluation).
+- A condition gives pass, fail or unknown. A condition that raises gives
+  unknown, with the exception in its message. Missing weather data keeps the
+  answers that the conditions give for it (see `docs/configuration.rst`).
+- Conditions are evaluated in order. The first failure stops the item, and
+  the item fails (short-circuit AND). An unknown condition does not stop the
+  item: if no later condition fails, the item is unknown. If every condition
+  passes, the item passes. The checklist has no OR and no negation of
+  conditions, so AND is the only combination.
+- A normal item whose result is unknown keeps its stored status. It does not
+  fire, and the stored status is not rewritten, so an error neither fires the
+  item nor arms it again.
+- An item with `safety: true` counts an unknown result as a pass, so it
+  fires, and it stores the pass.
+- Responses fire when the item passes AND (item is `run: always` or the
+  stored status is false, so the status flipped false→true).
+- First sight: with no stored status (a new or renamed item, or a new state
+  database), a `run: on_change` item records its status without firing,
+  except a safety item, which fires the first time that its conditions hold.
+  `run: always` items fire whenever they pass.
+- An unknown result is logged with its reason when it starts and when its
+  reason changes, and once when the item's result is known again.
 - `on_error: continue` runs remaining responses even if one fails ("close
   everything you can"); `abort` stops at the first failure ("don't take flats
   if the dome didn't open").
+- An item is done only after its responses succeed. When a response fails
+  (it raises or reports a failure), the stored status is not written, so the
+  item fires again in a later cycle while its conditions hold. With
+  `on_error: continue` the later responses still run, and the item still
+  counts as failed.
+- Retries back off: after the first, second, third and each later failure
+  the item waits 1, 2, 4 and 8 cycles in which it would fire, and at most
+  10 minutes. The backoff is kept in memory for each item, so a restart
+  starts it again. A success clears it, and so do conditions that stop
+  holding.
+- The first failure of a streak is broadcast, and so is the success that
+  ends it. The retries between them are only logged. Actions that broadcast
+  their own errors still do so on each try.
 - `ask_operator` is a *condition* (blocks up to `timeout`, defaults to "No").
+- A `for:` streak counts only ticks with fresh data. A tick without fresh
+  data clears it, and so does every checklist load: at start and at
+  `/reload`. The start times stay in `condition_state`, but they do not
+  survive a restart, so after a restart a `for: 10m` needs 10 fresh minutes
+  again.
 - Instrument locking: an instrument may hold several named keys; every key
   must be released before the flag leaves `lock`. Same behavior as before,
   now in `StateStore` with tests.
@@ -286,5 +322,5 @@ otherwise preserved; it needs on-sky validation before production use. See
   `T80S_SUPERVISOR_DIR`; sanitized fixtures cover CI.
 - StateStore: full coverage including lock-key edge cases (the multi-key
   unlock rules).
-- Engine: status-change vs always, on_error modes, abort, persistence of
-  `for:` reference times across restarts.
+- Engine: status-change vs always, on_error modes, abort, `for:` streaks
+  that restart after missing data and after a restart.

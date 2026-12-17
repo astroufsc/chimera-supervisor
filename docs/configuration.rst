@@ -19,6 +19,7 @@ File shape
         menu: true|false               # default true; false hides it from /list
         run: on_change|always          # default on_change
         on_error: continue|abort       # default continue
+        safety: true|false             # default false
         conditions:                    # optional; omit for manual procedures
           - condition: <kind>
             ...
@@ -32,11 +33,26 @@ Semantics
 * Conditions are evaluated in order and ANDed; the first failing condition
   stops the item (so put cheap checks first and ``ask_operator`` last).
   For OR, write two items.
+* A condition that raises an error is unknown. An item with an unknown
+  condition and no failing one is unknown: it does not fire and keeps its
+  stored status, unless it has ``safety: true``.
 * ``run: on_change`` fires responses when the aggregate status flips from
   false to true; ``run: always`` fires on every cycle while it holds.
+  An ``on_change`` item that has no stored status yet (new or renamed, or a
+  new state database) records its status without firing.
 * ``on_error: continue`` runs the remaining responses even if one fails
   (close-down lists must try everything); ``abort`` stops at the first
   failure (don't take flats if the dome didn't open).
+* An item is done only after all its responses succeed. After a failure it
+  fires again while its conditions hold, after 1, 2, 4 and then 8 cycles,
+  and at most 10 minutes later. The first failure and the success that ends
+  the streak are broadcast.
+* ``safety`` must be ``true`` or ``false``; any other value is a load
+  error. An item with ``safety: true`` counts an unknown result as a pass,
+  and it fires the first time that its conditions hold, also with no stored
+  status. ``chimera-supervisor validate`` gives the number of these items
+  in each file, ``chimera-supervisor items`` marks them ``[safety]``, and
+  the reload message counts them. ``docs/DESIGN.md`` has the details.
 * Items without ``conditions`` never run automatically; trigger them with
   ``chimera-supervisor run <item>`` or Telegram ``/run <item>`` / ``/list``.
 * ``menu: false`` keeps such an item runnable by name but off the ``/list``
@@ -46,6 +62,38 @@ Semantics
   by the supervisor itself when the matching chimera event arrives.  They
   carry no conditions but are not operator procedures: they never appear in
   ``/list`` and Telegram ``/run`` will not start them (the CLI still can).
+
+Safety items
+------------
+
+Mark ``safety: true`` on the items that close or lock for safety: the
+weather closes and locks, the close on stale weather data, and the closes
+at sunrise and at a cut-off time. Without the mark such an item does not
+fire when its conditions already hold at the first start, and an error in
+one of its conditions keeps it from firing.
+
+A close item that locks a key stops holding once the key is held, so it
+does not try a failed close again. One more item closes a dome that is
+open while a key that requires a closed dome is held, and it tries again
+after each failure::
+
+    close_while_locked_dome:
+      run: always
+      safety: true
+      conditions:
+        - condition: flag
+          instrument: dome
+          locked_with_any: [sunup, operator, humidity, wind]
+        - condition: dome
+          slit: open
+      responses:
+        - action: dome
+          do: close_slit
+
+``locked_with_any`` reads the keys of one instrument, so keys that another
+instrument holds (for example ``rain`` on ``site``) need an item of their
+own. Leave out the keys under which the dome stays open on purpose, such as
+a key for manual observing.
 
 Durations
 ---------
@@ -101,6 +149,11 @@ temperature minus dew point)::
   pass (assume bad weather), ``for:`` thresholds fail (never reopen on
   stale data). After a ``for:`` threshold passes, its timer restarts.
 
+  A ``for:`` timer counts only cycles with fresh data. A cycle without
+  fresh data restarts it, and so do a supervisor start and a checklist
+  reload: after a restart, ``for: 30m`` needs 30 minutes of fresh data
+  again.
+
 ``rain`` — is it raining, from the station's rain sensor rather than from
 what rain later does to the humidity or the cloud cover::
 
@@ -113,7 +166,8 @@ what rain later does to the humidity or the cloud cover::
   Stations are asked in order and the first one implementing
   ``is_raining()`` with fresh data decides. When none answers — all stale,
   or none has a rain sensor — the unsafe reading wins in both directions:
-  ``raining`` passes and ``dry`` fails.
+  ``raining`` passes and ``dry`` fails. A ``for:`` timer restarts as for
+  the thresholds above.
 
 ``flag`` — instrument operation flags and lock keys::
 

@@ -135,7 +135,8 @@ def cmd_validate(args) -> int:
                     print(f"      warning: {warning}")
             else:
                 items = checklist.parse_document(doc, str(path))
-                note = f"{len(items)} item(s)"
+                safety = sum(1 for item in items if item.safety)
+                note = f"{len(items)} item(s), {safety} safety"
             print(f"OK    {path}: {note}")
         except ConfigError as e:
             print(f"FAIL  {path}: {e}")
@@ -230,8 +231,11 @@ def cmd_info(args) -> int:
 def cmd_items(args) -> int:
     def call(proxy):
         manual = set(proxy.manual_items())
+        safety = set(proxy.safety_items())
         for name in proxy.items():
-            print(f"{name}{'  [manual]' if name in manual else ''}")
+            marks = "  [manual]" if name in manual else ""
+            marks += "  [safety]" if name in safety else ""
+            print(f"{name}{marks}")
 
     return _online(args, call)
 
