@@ -100,6 +100,10 @@ class Engine:
             raise ValueError(f"duplicate checklist item names: {sorted(duplicates)}")
         self.items = list(items)
         self.store.prune_items(names)
+        # A `for:` streak counts only time that this engine saw hold. The
+        # stored start times also follow the condition index, which a reload
+        # can shift. So every streak starts again at a load.
+        self.store.clear_streaks()
         self.log.info(
             "checklist loaded: %d item(s) (%d automatic)",
             len(self.items),
