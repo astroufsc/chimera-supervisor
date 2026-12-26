@@ -38,6 +38,17 @@ def test_an_impossible_date_is_a_config_error_with_the_file_name(tmp_path):
         checklist.load_file(path)
 
 
+def test_two_keys_with_one_name_are_an_error_of_their_file(tmp_path):
+    # the keys 1 and "1" are two keys in YAML, and both give the item name "1"
+    (tmp_path / "a.yaml").write_text(GOOD.format(name="a"))
+    (tmp_path / "b.yaml").write_text(GOOD.format(name="1") + GOOD.format(name='"1"'))
+
+    loaded = checklist.load_directory(tmp_path)
+
+    assert [item.name for item in loaded.items] == ["a"]
+    assert "duplicate item '1'" in str(loaded.errors[str(tmp_path / "b.yaml")])
+
+
 def test_one_bad_file_does_not_reject_the_others(tmp_path):
     (tmp_path / "a.yaml").write_text(GOOD.format(name="a"))
     (tmp_path / "b.yaml").write_text(BAD_DURATION)
@@ -159,3 +170,14 @@ def test_a_missing_directory_is_broadcast(supervisor, tmp_path):
     assert supervisor.items() == []
     [failure] = supervisor.recorder.messages
     assert "does not exist" in failure
+
+
+def test_start_survives_two_keys_with_one_name(supervisor, tmp_path):
+    directory = tmp_path / "checklist"
+    (directory / "a.yaml").write_text(GOOD.format(name="a"))
+    (directory / "b.yaml").write_text(GOOD.format(name="1") + GOOD.format(name='"1"'))
+
+    supervisor.__start__()
+
+    [failure] = supervisor.recorder.messages
+    assert "b.yaml: duplicate item '1'" in failure

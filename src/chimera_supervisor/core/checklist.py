@@ -180,7 +180,16 @@ def parse_document(doc: object, source: str) -> list[ChecklistItem]:
         raise ConfigError("'checklist' must be a mapping of item names", source=source)
 
     items = []
+    names: set[str] = set()
     for name, cfg in body.items():
+        # YAML keeps keys such as 1 and "1" apart, but both give the item
+        # name "1"
+        if str(name) in names:
+            raise ConfigError(
+                f"duplicate item {str(name)!r} (defined twice in this file)",
+                source=source,
+            )
+        names.add(str(name))
         try:
             items.append(parse_item(str(name), cfg, source))
         except ConfigError:
