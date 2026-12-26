@@ -1,21 +1,27 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
-"""TelegramNotifier with a fake Telegram application: nothing it does may
-block the caller, and the bot comes back after a failure."""
+"""TelegramNotifier with a fake Telegram application, or with a real
+python-telegram-bot application that talks to a fake Bot API: nothing it
+does may block the caller, and the bot comes back after a failure."""
 
 import asyncio
+import datetime
+import json
 import logging
 import threading
 import time
 
 import pytest
 import telegram.error
+import telegram.ext
+import telegram.request
 
 from chimera_supervisor import telegrambot
 from chimera_supervisor.telegrambot import TelegramNotifier
 
 CHATS = [11, 22]
+TOKEN = "123456:SECRET-TOKEN"
 
 
 class FakeBot:
@@ -70,6 +76,101 @@ class FakeApplication:
         pass
 
 
+class FakeBotApi(telegram.request.BaseRequest):
+    """A fake Telegram Bot API that answers the requests of a real
+    python-telegram-bot application."""
+
+    def __init__(self):
+        #: HTTP status of every answer; 401 is how Telegram rejects a token
+        self.status = 200
+        #: what the next getUpdates returns
+        self.updates: list[dict] = []
+        #: the Bot API methods called, in order
+        self.calls: list[str] = []
+        #: (chat id, text) of each sendMessage
+        self.sent: list[tuple[int, str]] = []
+
+    @property
+    def read_timeout(self):
+        return 1.0
+
+    async def initialize(self):
+        pass
+
+    async def shutdown(self):
+        pass
+
+    async def do_request(self, url, method, request_data=None, **timeouts):
+        endpoint = url.rsplit("/", 1)[-1]
+        self.calls.append(endpoint)
+        if self.status != 200:
+            answer = {"ok": False, "error_code": self.status, "description": "no"}
+            return self.status, json.dumps(answer).encode()
+        parameters = request_data.parameters if request_data else {}
+        result = True
+        if endpoint == "getMe":
+            result = {"id": 1, "is_bot": True, "first_name": "Bot", "username": "bot"}
+        elif endpoint == "getUpdates":
+            await asyncio.sleep(0.01)
+            result, self.updates = self.updates, []
+        elif endpoint == "sendMessage":
+            chat_id, text = parameters["chat_id"], parameters["text"]
+            self.sent.append((chat_id, text))
+            result = {
+                "message_id": len(self.sent),
+                "date": int(time.time()),
+                "chat": {"id": chat_id, "type": "private"},
+                "text": text,
+            }
+        return 200, json.dumps({"ok": True, "result": result}).encode()
+
+    def polls(self) -> int:
+        return self.calls.count("getUpdates")
+
+
+def command(update_id: int, text: str, age: datetime.timedelta) -> dict:
+    """An update with the command ``text``, sent ``age`` ago from CHATS[0]."""
+    name = text.split()[0]
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": update_id,
+            "date": int(time.time() - age.total_seconds()),
+            "chat": {"id": CHATS[0], "type": "private"},
+            "from": {"id": CHATS[0], "is_bot": False, "first_name": "Operator"},
+            "text": text,
+            "entities": [{"type": "bot_command", "offset": 0, "length": len(name)}],
+        },
+    }
+
+
+class FakeSupervisor:
+    def __init__(self):
+        self.ran: list[str] = []
+
+    def manual_items(self):
+        return ["open_telescope"]
+
+    def menu_items(self):
+        return ["open_telescope"]
+
+    def run_action(self, name):
+        self.ran.append(name)
+        return True
+
+
+@pytest.fixture
+def bot_api(monkeypatch):
+    """Make every TelegramNotifier talk to a fake Bot API."""
+    api = FakeBotApi()
+
+    def builder():
+        return telegram.ext.ApplicationBuilder().request(api).get_updates_request(api)
+
+    monkeypatch.setattr(telegram.ext.Application, "builder", staticmethod(builder))
+    return api
+
+
 class RecordingEvent(threading.Event):
     """A stop event whose timed waits return at once and are recorded, so
     the restart delays can be read without waiting them out."""
@@ -89,14 +190,18 @@ class RecordingEvent(threading.Event):
 def make_notifier():
     made = []
 
-    def make(app):
-        notifier = TelegramNotifier(
-            token="123456:fake",
-            broadcast_ids=CHATS,
-            listen_ids=[],
-            log=logging.getLogger("test.telegrambot"),
-        )
-        notifier._app = app
+    def make(app=None, **options):
+        """A notifier with the fake application ``app``, or with a real
+        application when ``app`` is None."""
+        options = {
+            "token": TOKEN,
+            "broadcast_ids": CHATS,
+            "listen_ids": [],
+            "log": logging.getLogger("test.telegrambot"),
+        } | options
+        notifier = TelegramNotifier(**options)
+        if app is not None:
+            notifier._app = app
         made.append(notifier)
         return notifier
 
@@ -190,3 +295,21 @@ def test_ask_answers_no_at_once_while_the_bot_is_down(make_notifier, monkeypatch
     started = time.monotonic()
     assert notifier.ask("open?", datetime.timedelta(seconds=30)) == "no"
     assert time.monotonic() - started < 1.0
+
+
+def test_a_command_sent_during_an_outage_does_not_run(make_notifier, bot_api):
+    supervisor = FakeSupervisor()
+    bot_api.updates = [command(1, "/run open_telescope", datetime.timedelta(hours=5))]
+    notifier = make_notifier(supervisor=supervisor)
+    notifier.start()
+
+    assert wait_for(lambda: bot_api.sent)
+    chat, text = bot_api.sent[0]
+    assert chat == CHATS[0]
+    assert text.startswith("/run open_telescope was sent at ")
+    assert "too old and did not run" in text
+    assert supervisor.ran == []
+
+    # a command sent a few seconds ago runs
+    bot_api.updates = [command(2, "/run open_telescope", datetime.timedelta(seconds=5))]
+    assert wait_for(lambda: supervisor.ran == ["open_telescope"])

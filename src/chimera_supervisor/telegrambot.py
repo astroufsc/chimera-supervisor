@@ -42,6 +42,15 @@ _OUTBOX_SIZE = 200
 _RESTART_DELAY = 5.0
 _MAX_RESTART_DELAY = 300.0
 
+#: a command older than this when the bot receives it does not run: Telegram
+#: keeps the updates that the bot could not fetch, so after an outage it
+#: delivers the commands that were sent meanwhile
+_MAX_COMMAND_AGE = datetime.timedelta(minutes=2)
+
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
+
 
 @dataclasses.dataclass(frozen=True)
 class _Outgoing:
@@ -402,12 +411,35 @@ class TelegramNotifier:
                 return
             if self._commands is None:
                 return
+            if await self._refuse_if_stale(update, name):
+                return
             reply = await asyncio.to_thread(
                 self._commands.handle, name, list(context.args or [])
             )
             await self._send_reply(update.effective_chat.id, reply)
 
         return handler
+
+    async def _refuse_if_stale(self, update: telegram.Update, name: str) -> bool:
+        """Tell the chat that a command older than ``_MAX_COMMAND_AGE`` did
+        not run, and return True for such a command."""
+        message = update.effective_message
+        if message is None or _utcnow() - message.date <= _MAX_COMMAND_AGE:
+            return False
+        sent = f"{message.date.astimezone(datetime.UTC):%H:%M} UTC"
+        command = message.text or f"/{name}"
+        self.log.warning("did not run %r: sent at %s, too old", command, sent)
+        try:
+            await self._app.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text=(
+                    f"{command} was sent at {sent}. It is too old and did not "
+                    "run. Send it again if it is still needed."
+                ),
+            )
+        except Exception:
+            self.log.debug("could not answer a command that is too old", exc_info=True)
+        return True
 
     async def _send_reply(self, chat_id: int, reply: Reply) -> None:
         markup = None

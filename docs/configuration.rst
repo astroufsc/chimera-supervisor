@@ -46,6 +46,11 @@ Semantics
   by the supervisor itself when the matching chimera event arrives.  They
   carry no conditions but are not operator procedures: they never appear in
   ``/list`` and Telegram ``/run`` will not start them (the CLI still can).
+* A Telegram command that is more than 2 minutes old when the bot receives
+  it does not run, and the bot answers that it was too old. Telegram keeps
+  the commands that are sent while the bot cannot reach it, and delivers
+  them when the bot runs again: send such a command again if it is still
+  needed.
 
 Durations
 ---------

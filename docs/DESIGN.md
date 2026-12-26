@@ -268,7 +268,9 @@ supervisor logic:
   `_setup_notifier()` unchanged.
 
 Commands are only accepted from the configured chat ids (the legacy bot
-accepted `/run` from anyone). No telegram import happens unless a token is
+accepted `/run` from anyone). A command that is more than 2 minutes old when
+the bot receives it does not run, and the bot tells the chat so: Telegram
+keeps the commands sent while the bot is down and delivers them later. No telegram import happens unless a token is
 configured.
 
 ## RobObs port (in the chimera-robobs repository)
