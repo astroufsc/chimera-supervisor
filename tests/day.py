@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
-"""A day at a site: a fake clock steps through 24 h, one engine cycle per
-step, over fakes that behave like a quiet observatory.
+"""A day at a site: a fake clock steps through 24 h over fakes that behave
+like a quiet observatory.  Each step runs one cycle of the controller's
+safety loop and then one turn of its main loop, on the driver's thread: the
+responses that the safety loop hands off, and then a cycle of the other
+items.
 
 The sun comes from :class:`EphemSite`, which computes it with ephem from the
 site coordinates.  The rest of the observatory is the fakes of
@@ -11,8 +14,7 @@ supply:
 
 - the flags start as after a first start: no role holds a lock key, and
   the weather station flags are UNSET;
-- the snapshot at the start of each cycle reads the same fakes that take
-  the commands;
+- the snapshots of both loops read the same fakes that take the commands;
 - the weather is fine all day, and every station has fresh data;
 - a queue loaded with ``configure_scheduler`` keeps the scheduler busy for
   :data:`QUEUE_TIME`; robobs keeps it busy while robobs is on, and a stop
@@ -28,13 +30,15 @@ when.
 import contextlib
 import datetime
 import math
+import pathlib
 from dataclasses import dataclass, field
+from typing import Any
 from unittest import mock
 
 import ephem
 
+from chimera_supervisor.controllers.supervisor import Supervisor
 from chimera_supervisor.core import actions
-from chimera_supervisor.core.checklist import ChecklistItem
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.engine import Engine, Observer
 from chimera_supervisor.notification import RecordingNotifier
@@ -48,9 +52,10 @@ from .fakes import (
     FakeWeatherStation,
 )
 
-#: one engine cycle per step.  A minute is between the cycle periods that
-#: the sites configure (50 s and 200 s), it resolves the time offsets of the
-#: site checklists, which are in minutes, and it keeps a day at 1440 cycles.
+#: one cycle of each loop per step.  A minute is between the cycle periods
+#: that the sites configure for the main loop (50 s and 200 s), it resolves
+#: the time offsets of the site checklists, which are in minutes, and it
+#: keeps a day at 1440 steps.
 STEP = datetime.timedelta(seconds=60)
 DAY = datetime.timedelta(hours=24)
 #: how long the scheduler runs a queue loaded by configure_scheduler
@@ -214,7 +219,7 @@ class DayScheduler(FakeStartStop):
 
 @dataclass
 class Observatory:
-    """The fakes of one site and the context over them."""
+    """The fakes of one site, by their chimera location."""
 
     spec: SiteSpec
     start: datetime.datetime
@@ -234,22 +239,26 @@ class Observatory:
         self.robobs.scheduler = self.scheduler
         self.switches: dict[str, FakeSwitch] = {}
         self.notifier = RecordingNotifier()
-        roles = {
-            "telescopes": [self.telescope],
-            "domes": [self.dome],
-            "weather_stations": self.stations,
-            "schedulers": [self.scheduler],
-            "robobs": [self.robobs],
+        self.instruments: dict[str, Any] = {
+            "/Site/0": self.site,
+            "/Telescope/0": self.telescope,
+            "/Dome/0": self.dome,
+            "/Scheduler/0": self.scheduler,
+            "/RobObs/0": self.robobs,
         }
-        self.ctx = Context(
-            site=self.site,
-            **roles,
-            # the snapshot reads the same fakes that take the commands
-            readers=roles,
-            flags=self.store,
-            notifier=self.notifier,
-            resolve=self._resolve,
-        )
+        for index, station in enumerate(self.stations):
+            self.instruments[f"/WeatherStation/{index}"] = station
+        #: the controller's role -> the locations of its instruments
+        self.locations = {
+            "site": ["/Site/0"],
+            "telescope": ["/Telescope/0"],
+            "dome": ["/Dome/0"],
+            "scheduler": ["/Scheduler/0"],
+            "robobs": ["/RobObs/0"],
+            "weatherstations": [
+                f"/WeatherStation/{index}" for index in range(self.spec.stations)
+            ],
+        }
         for role in ("site", "telescope", "camera", "dome", "scheduler", "robobs"):
             self.store.register_instrument(role)
         names = ["weatherstations"]
@@ -258,7 +267,10 @@ class Observatory:
         for name in names:
             self.store.register_instrument(name)
 
-    def _resolve(self, location: str) -> FakeSwitch:
+    def get_proxy(self, location: str) -> Any:
+        """The fake at ``location``; any other location is a switch."""
+        if location in self.instruments:
+            return self.instruments[location]
         return self.switches.setdefault(location, FakeSwitch())
 
     def set_time(self, now: datetime.datetime) -> None:
@@ -300,16 +312,44 @@ class _Run:
     count: int = 1
 
 
+def _supervisor(
+    observatory: Observatory, directory: pathlib.Path, observer: Observer
+) -> Supervisor:
+    """The controller over the fakes, with its two engines and the
+    checklist of ``directory``, but without its threads: the driver runs the
+    cycles of its loops itself."""
+    supervisor = Supervisor()
+    supervisor["checklist_dir"] = str(directory)
+    supervisor.store = observatory.store
+    supervisor.notifier = observatory.notifier
+    supervisor._locations = observatory.locations
+    supervisor.get_proxy = observatory.get_proxy
+    supervisor.engine = Engine(
+        ctx=Context(),
+        store=supervisor.store,
+        observer=observer,
+        log=supervisor.log,
+        safety=False,
+        response_deadline=float(supervisor["response_deadline"]),
+    )
+    supervisor._setup_loops()
+    # no loop runs, so no heartbeat file is written
+    supervisor._main_loop.heartbeat = supervisor._safety_loop.heartbeat = None
+    supervisor.reload_checklist()
+    return supervisor
+
+
 def run_day(
     spec: SiteSpec,
-    items: list[ChecklistItem],
+    directory: pathlib.Path,
     date: datetime.date,
     utc_offset: int,
 ) -> str:
-    """Step from local noon of ``date`` through 24 h and return the timeline.
+    """Step from local noon of ``date`` through 24 h over the checklist of
+    ``directory`` and return the timeline.
 
     ``utc_offset`` is the site's local time minus UT, in hours.  It only
-    labels the timeline: the engine works in UT.
+    labels the timeline: the engines work in UT.
     """
     local = datetime.timezone(datetime.timedelta(hours=utc_offset))
     start = datetime.datetime.combine(date, datetime.time(12), local).astimezone(UTC)
@@ -322,17 +362,19 @@ def run_day(
             None if ok else fired[item.name].append(_describe(action))
         ),
     )
-    engine = Engine(ctx=observatory.ctx, store=observatory.store, observer=observer)
-    engine.load(items)
 
     runs: list[_Run] = []
     open_runs: dict[str, _Run] = {}
     with _stubs():
+        supervisor = _supervisor(observatory, directory, observer)
         for step in range(DAY // STEP):
             now = start + step * STEP
             observatory.set_time(now)
             fired.clear()
-            engine.run_cycle()
+            supervisor._safety_cycle()
+            # what control() does on each tick
+            supervisor._trigger.set()
+            supervisor._main_cycle()
             for name, failed in fired.items():
                 previous = open_runs.get(name)
                 if (
@@ -359,7 +401,8 @@ def _render(site: EphemSite, start, local, runs: list[_Run]) -> str:
 
     offset = local.utcoffset(None) // datetime.timedelta(hours=1)
     lines = [
-        f"# 24 h from {stamp(start)} (UT{offset:+d}), one cycle every {STEP.seconds} s",
+        f"# 24 h from {stamp(start)} (UT{offset:+d}), "
+        f"one cycle of each loop every {STEP.seconds} s",
     ]
     for label, event in (
         ("sunset", site.sunset),

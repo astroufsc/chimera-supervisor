@@ -4,10 +4,12 @@
 import datetime
 import logging
 
+import pytest
 import yaml
 
 from chimera_supervisor.core import checklist
 from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.exceptions import CheckAbortedError
 from chimera_supervisor.persistence.state import StateStore
 
 from .fakes import make_context
@@ -216,6 +218,45 @@ procedure:
 """
     engine, _ = make_engine(document)
     assert engine.safety_items() == ["close"]
+
+
+def notify_item(name, safety=False):
+    return f"""
+{name}:
+  run: always
+  safety: {"true" if safety else "false"}
+  conditions:
+    - condition: time
+      after: sunset
+  responses:
+    - action: notify
+      message: {name}
+"""
+
+
+def test_a_cycle_runs_the_safety_items_first_whatever_their_file(tmp_path):
+    (tmp_path / "a_procedures.yaml").write_text(
+        notify_item("queue") + notify_item("flats")
+    )
+    (tmp_path / "b_weather.yaml").write_text(
+        notify_item("close_on_rain", safety=True) + notify_item("unlock_rain")
+    )
+    (tmp_path / "c_dawn.yaml").write_text(notify_item("close_at_dawn", safety=True))
+    ctx = make_context()
+    engine = Engine(ctx=ctx, store=ctx.flags)
+    engine.load(checklist.load_directory(tmp_path))
+
+    engine.run_cycle()
+
+    assert ctx.notifier.messages == [
+        "close_on_rain",
+        "close_at_dawn",
+        "queue",
+        "flats",
+        "unlock_rain",
+    ]
+    # the order of the items as loaded does not change
+    assert [item.name for item in engine.items][:2] == ["queue", "flats"]
 
 
 def test_run_action_unknown_item():
@@ -671,3 +712,169 @@ def test_for_streak_restarts_after_a_tick_without_fresh_data():
     advance(ctx, minutes=2)
     engine.run_cycle()
     assert not ctx.flags.has_key("dome", "rain")
+
+
+def test_an_engine_can_run_only_the_safety_items_or_only_the_others():
+    engine, ctx = make_engine(notify_item("queue") + notify_item("close", safety=True))
+    engine.safety = True
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["close"]
+    engine.safety = False
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["close", "queue"]
+
+
+SAFETY_CLOSE_WITH_PHOTO = """
+close:
+  safety: true
+  on_error: {on_error}
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: run_script
+      path: /bin/true
+    - action: dome
+      do: close_slit
+    - action: send_photo
+      url: http://camera/dome.jpg
+    - action: notify
+      message: closed
+"""
+
+
+def test_a_hand_off_takes_the_responses_that_can_take_long():
+    engine, ctx = make_engine(SAFETY_CLOSE_WITH_PHOTO.format(on_error="continue"))
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(
+        (item.name, [r.kind for r in responses])
+    )
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert ctx.domes[0].calls == ["close_slit"]
+    assert ctx.notifier.messages[-1] == "closed"
+    assert ctx.notifier.photos == []
+    assert handed == [("close", ["run_script", "send_photo"])]
+
+
+def test_nothing_is_handed_off_after_an_abort():
+    engine, ctx = make_engine(SAFETY_CLOSE_WITH_PHOTO.format(on_error="abort"))
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(responses)
+    failing_close(ctx)
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert handed == []
+    assert ctx.notifier.messages[-1].startswith("[close] a response failed")
+
+
+def test_a_response_with_a_longer_timeout_of_its_own_gets_a_longer_deadline():
+    engine, _ = make_engine(
+        """
+procedure:
+  responses:
+    - action: run_script
+      path: make_queue
+      timeout: 20m
+    - action: run_script
+      path: check
+      timeout: 30s
+    - action: notify
+      message: done
+"""
+    )
+    engine.response_deadline = 900.0
+    long_script, short_script, notify = engine.item("procedure").responses
+    assert engine.deadline(long_script) == 20 * 60 + 60
+    assert engine.deadline(short_script) == 900.0
+    assert engine.deadline(notify) == 900.0
+
+
+OPEN_UP = """
+open_up:
+  conditions:
+    - condition: time
+      after: sunset
+  responses:
+    - action: notify
+      message: first
+    - action: notify
+      message: second
+"""
+
+
+def test_a_stop_during_a_response_ends_the_item():
+    engine, ctx = make_engine(OPEN_UP)
+    store_status(ctx, "open_up", False)
+    broadcast = ctx.notifier.broadcast
+
+    def stop_during(message):
+        broadcast(message)
+        engine.abort()  # the checklist is stopped while this response runs
+
+    ctx.notifier.broadcast = stop_during
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    assert ctx.notifier.messages == ["first"]
+    # the item did not finish, so the next cycle runs it again from the start
+    assert ctx.flags.item_status("open_up") is False
+
+    ctx.notifier.broadcast = broadcast
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()  # run_cycle() keeps the stop
+    engine.must_stop.clear()  # the loop clears it before the next cycle
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["first", "first", "second"]
+
+
+def test_a_yes_that_comes_after_a_stop_runs_no_response():
+    engine, ctx = make_engine(
+        """
+open_up:
+  conditions:
+    - condition: ask_operator
+      question: open the dome?
+  responses:
+    - action: notify
+      message: opening
+"""
+    )
+    store_status(ctx, "open_up", False)
+
+    def yes_after_a_stop(question, timeout):
+        engine.abort()  # the checklist is stopped while the question is open
+        return "yes"
+
+    ctx.notifier.ask = yes_after_a_stop
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    assert "opening" not in ctx.notifier.messages
+
+
+def test_a_stop_during_a_safety_response_hands_nothing_off():
+    engine, ctx = make_engine(SAFETY_CLOSE_WITH_PHOTO.format(on_error="continue"))
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(responses)
+    dome = ctx.domes[0]
+    close_slit = dome.close_slit
+
+    def stop_during_the_close():
+        close_slit()
+        engine.abort()
+
+    dome.close_slit = stop_during_the_close
+    dome.slit_open = True
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+    assert "closed" not in ctx.notifier.messages
+    assert handed == []
+
+
+def test_a_manual_run_ignores_a_stop():
+    # must_stop stays set while the checklist is stopped, and /run must work
+    engine, ctx = make_engine(OPEN_UP)
+    engine.abort()
+
+    assert engine.run_action("open_up") is True
+    assert ctx.notifier.messages == ["first", "second"]
