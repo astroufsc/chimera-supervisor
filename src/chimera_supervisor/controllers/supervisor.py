@@ -661,13 +661,25 @@ class Supervisor(ChimeraObject):
 
     def status_summary(self) -> str:
         now = self._now()
-        state = []
+        # the automatic items that run by themselves: an inactive item is
+        # a manual one (ChecklistItem.manual)
+        automatic = sum(1 for i in self.engine.items if i.active and i.automatic)
+        if self.engine.manual_only:
+            loaded = self._MANUAL_ONLY
+        elif not self.engine.items:
+            loaded = "EMPTY, no item is loaded"
+        elif automatic == 1:
+            loaded = "1 automatic item"
+        else:
+            loaded = f"{automatic or 'no'} automatic items"
         if self._stopped is not None:
             since, by = self._stopped
-            state.append(f"STOPPED{_by(by)} since {_since(since, now)}")
-        if self.engine.manual_only:
-            state.append(self._MANUAL_ONLY)
-        lines = [f"Checklist: {', '.join(state or ['running'])}"]
+            state = f"STOPPED{_by(by)} since {_since(since, now)}, {loaded}"
+        elif self.engine.manual_only or not self.engine.items:
+            state = loaded
+        else:
+            state = f"running, {loaded}"
+        lines = [f"Checklist: {state}"]
         for name, (since, by) in sorted(self._deactivated.items()):
             lines.append(f"- {name}: DEACTIVATED{_by(by)} since {_since(since, now)}")
         lines.append("Instrument flags:")

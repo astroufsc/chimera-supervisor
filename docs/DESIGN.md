@@ -312,13 +312,15 @@ did it when known (the CLI sends the user name), and so is its end:
 `active` is broadcast: `activate` of an item that its file switches off
 says that a reload switches it off again, and a reload, which gives each
 item the setting of its file, announces each item that it switches on or
-off. `/info` (`status_summary`) starts with the checklist state and lists
-the deactivated items, each with the time it began and how long ago that
-was. Neither ends
-by itself after a time: an automatic end could reopen the dome without the
-person who stopped it knowing, so `/info` shows how long it has lasted
-instead. A chimera restart starts the checklist again with every item as in
-its file.
+off. `/info` (`status_summary`) starts with one `Checklist:` line: the
+state, running, STOPPED, or EMPTY when no item is loaded, and the number of
+automatic items that are active. After a start with a failed file, the line
+says that no automatic item runs until a reload loads every file, in the
+place of the number. It then lists the deactivated items, each with the time
+it began and how long ago that was. Neither ends by itself after a time: an
+automatic end could reopen the dome without the person who stopped it
+knowing, so `/info` shows how long it has lasted instead. A chimera restart
+starts the checklist again with every item as in its file.
 
 A stop also ends the automatic item that runs when it comes: the engine
 reads `must_stop` before each response and ends the item there, also after
