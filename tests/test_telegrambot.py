@@ -348,3 +348,22 @@ def test_the_bot_restarts_when_polling_dies_after_a_good_start(
     ours = [r for r in caplog.records if r.name == "test.telegrambot"]
     assert len([r for r in ours if r.levelno >= logging.ERROR]) == 1
     assert any("failed attempt(s)" in r.getMessage() for r in ours)
+
+
+def test_a_rejected_token_does_not_reach_the_log(
+    make_notifier, bot_api, monkeypatch, caplog
+):
+    monkeypatch.setattr(telegrambot, "_RESTART_DELAY", 0.01)
+    bot_api.status = 401
+    notifier = make_notifier()
+    with caplog.at_level(logging.DEBUG, logger="test.telegrambot"):
+        notifier.start()
+        assert wait_for(lambda: bot_api.calls.count("getMe") >= 3)
+        notifier.stop()
+
+    # what the supervisor's log handler would write, tracebacks included
+    ours = [r for r in caplog.records if r.name == "test.telegrambot"]
+    assert all("SECRET" not in caplog.handler.format(r) for r in ours)
+    errors = [r for r in ours if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert "InvalidToken" in errors[0].getMessage()

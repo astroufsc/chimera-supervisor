@@ -28,6 +28,7 @@ import urllib.request
 import uuid
 
 import telegram
+import telegram.error
 import telegram.ext
 
 from chimera_supervisor.operator import OperatorCommands, Reply, SupervisorPort
@@ -147,21 +148,10 @@ class TelegramNotifier:
                 failures, delay = 0, _RESTART_DELAY
                 self._running.set()
                 self._serve(polling)
-            except Exception:
+            except Exception as error:
                 if not self._stopping.is_set():
                     failures += 1
-                    if failures == 1:
-                        self.log.exception(
-                            "telegram bot failed; restarting it in %.0f s "
-                            "(logged once until it runs again)",
-                            delay,
-                        )
-                    else:
-                        self.log.debug(
-                            "telegram bot failed again (%d in a row)",
-                            failures,
-                            exc_info=True,
-                        )
+                    self._log_failure(error, failures, delay)
             finally:
                 self._running.clear()
             with contextlib.suppress(Exception):
@@ -172,6 +162,27 @@ class TelegramNotifier:
                 # python-telegram-bot cannot poll again with an application
                 # whose polling task ended in an error, so start a new one
                 self._app = self._build_app()
+
+    def _log_failure(self, error: Exception, failures: int, delay: float) -> None:
+        """Log a failure of the bot: the first of a row as an error, the
+        others at debug level."""
+        # the message of InvalidToken contains the bot token: log its type only
+        exc_info = None if isinstance(error, telegram.error.InvalidToken) else error
+        if failures == 1:
+            self.log.error(
+                "telegram bot failed (%s); restarting it in %.0f s "
+                "(logged once until it runs again)",
+                type(error).__name__,
+                delay,
+                exc_info=exc_info,
+            )
+        else:
+            self.log.debug(
+                "telegram bot failed again (%s, %d in a row)",
+                type(error).__name__,
+                failures,
+                exc_info=exc_info,
+            )
 
     async def _startup(self) -> asyncio.Task:
         """Start the bot and return the task that polls Telegram."""
