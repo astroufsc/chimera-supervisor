@@ -84,7 +84,8 @@ class ThreadNotifier(RecordingNotifier):
 @pytest.fixture
 def observatory(tmp_path):
     """A Supervisor over the fakes, with both loops running: yields a
-    function that loads a checklist and gives the supervisor."""
+    function that loads a checklist and gives the supervisor.  With
+    ``loops=False`` the loops do not run, and a test calls their cycles."""
     instruments = {
         "/Site/0": FakeSite(),
         "/Dome/0": FakeDome(),
@@ -94,7 +95,7 @@ def observatory(tmp_path):
     }
     supervisors = []
 
-    def start(document):
+    def start(document, loops=True):
         (tmp_path / "checklist.yaml").write_text(document)
         supervisor = Supervisor()
         supervisor["checklist_dir"] = str(tmp_path)
@@ -121,8 +122,9 @@ def observatory(tmp_path):
         supervisor._setup_loops()
         supervisor.reload_checklist()
         supervisor._safety_loop.restart_delay = 0.01
-        supervisor._main_loop.start()
-        supervisor._safety_loop.start()
+        if loops:
+            supervisor._main_loop.start()
+            supervisor._safety_loop.start()
         supervisors.append(supervisor)
         return supervisor
 
@@ -528,3 +530,128 @@ def test_the_safety_heartbeat_allows_for_a_command_that_runs(observatory, tmp_pa
     finally:
         dome.release.set()
     assert wait_for(lambda: len(heartbeat.read_text().split()) == 2)
+
+
+class WatchedLock:
+    """A reentrant lock that sets ``waiting`` when a thread starts to wait
+    for it in a ``with`` block."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self.waiting = threading.Event()
+
+    def acquire(self, *args, **kwargs):
+        return self._lock.acquire(*args, **kwargs)
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        self.waiting.set()
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def stop_while_waiting(supervisor, lock_name, cycle):
+    """Run ``cycle`` on a thread while the test holds the lock
+    ``lock_name``.  Stop the checklist when the thread waits for the lock,
+    and wait for the thread to end."""
+    lock = WatchedLock()
+    setattr(supervisor, lock_name, lock)
+    with lock:  # a reload, a job or a cycle holds the lock
+        lock.waiting.clear()
+        thread = threading.Thread(target=cycle)
+        thread.start()
+        assert lock.waiting.wait(3)  # the thread passed its first test
+        supervisor.stop_checklist()
+    thread.join(3)
+
+
+def test_a_stop_while_the_main_loop_waits_for_its_lock_runs_no_cycle(observatory):
+    supervisor = observatory(SLOW_FANS, loops=False)
+    cycles = []
+    supervisor.engine.run_cycle = lambda: cycles.append("main")
+    supervisor._trigger.set()
+
+    stop_while_waiting(supervisor, "_cycle_lock", supervisor._main_cycle)
+
+    assert cycles == []
+
+
+def test_a_stop_while_the_safety_loop_waits_for_its_lock_runs_no_cycle(
+    observatory,
+):
+    supervisor = observatory(CLOSE_ON_RAIN, loops=False)
+    cycles = []
+    supervisor.safety_engine.run_cycle = lambda: cycles.append("safety")
+
+    stop_while_waiting(supervisor, "_safety_lock", supervisor._safety_cycle)
+
+    assert cycles == []
+
+
+def test_responses_handed_off_before_a_stop_do_not_run_after_it(observatory):
+    document = (
+        CLOSE_ON_RAIN
+        + """
+    - action: send_photo
+      url: http://camera/dome.jpg
+"""
+    )
+    supervisor = observatory(document, loops=False)
+    rain_on_an_open_dome(observatory.instruments)
+    supervisor._safety_cycle()  # closes the slit and hands the photo off
+    assert observatory.instruments["/Dome/0"].calls == ["close_slit"]
+
+    supervisor.stop_checklist()
+    supervisor._run_jobs()
+    assert supervisor.notifier.photos == []
+
+    # after a start, the stop that the main engine saw does not stay
+    supervisor.start_checklist()
+    item = supervisor.engine.item("close_on_rain")
+    supervisor._hand_off(item, item.responses[1:])
+    supervisor._run_jobs()
+    assert supervisor.notifier.photos == [("http://camera/dome.jpg", "")]
+
+
+def test_a_hook_queued_before_a_stop_is_skipped(observatory, caplog):
+    supervisor = observatory(SLOW_PROCEDURE, loops=False)
+    supervisor._watch_program_complete(None, SchedulerStatus.ERROR, "lost guide star")
+    supervisor.stop_checklist()
+
+    with caplog.at_level(logging.WARNING, logger=supervisor.log.name):
+        supervisor._run_jobs()
+
+    assert "scheduler error hook" not in supervisor.notifier.messages
+    assert "hook 'on_scheduler_error' skipped: the checklist is stopped" in [
+        r.getMessage() for r in caplog.records
+    ]
+
+
+def test_a_hook_of_an_inactive_item_is_skipped(observatory, caplog):
+    supervisor = observatory(SLOW_PROCEDURE, loops=False)
+    supervisor.deactivate("on_scheduler_error")
+    supervisor._watch_program_complete(None, SchedulerStatus.ERROR, "lost guide star")
+
+    with caplog.at_level(logging.WARNING, logger=supervisor.log.name):
+        supervisor._run_jobs()
+
+    assert "scheduler error hook" not in supervisor.notifier.messages
+    assert "hook 'on_scheduler_error' skipped: the item is inactive" in [
+        r.getMessage() for r in caplog.records
+    ]
+
+
+def test_a_run_by_name_works_while_the_checklist_is_stopped(observatory):
+    supervisor = observatory(SLOW_PROCEDURE, loops=False)
+    supervisor.stop_checklist()
+
+    assert supervisor.run_action("quick_procedure") is True
+    supervisor._run_jobs()
+
+    assert "quick" in supervisor.notifier.messages
+    assert "'quick_procedure' finished." in supervisor.notifier.messages
