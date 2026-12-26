@@ -6,6 +6,7 @@ end is announced, and /info shows it with the time since it began."""
 
 import datetime
 import logging
+import sqlite3
 import threading
 
 import pytest
@@ -116,6 +117,20 @@ def test_a_reload_ends_a_deactivation_and_says_so(supervisor):
         in (supervisor.notifier.messages[-1])
     )
     assert "close_on_rain" not in supervisor.status_summary()
+
+
+def test_a_reload_that_fails_to_write_keeps_the_items_and_info(supervisor):
+    supervisor.deactivate("close_on_rain")
+
+    def locked(keep):
+        raise sqlite3.OperationalError("database is locked")
+
+    supervisor.store.prune_items = locked
+    with pytest.raises(sqlite3.OperationalError):
+        supervisor.reload_checklist()
+
+    assert supervisor.engine.item("close_on_rain").active is False
+    assert "- close_on_rain: DEACTIVATED since" in supervisor.status_summary()
 
 
 def test_the_cli_names_who_stopped_and_started(monkeypatch):

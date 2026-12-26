@@ -71,8 +71,9 @@ class Engine:
         duplicates = {name for name in names if names.count(name) > 1}
         if duplicates:
             raise ValueError(f"duplicate checklist item names: {sorted(duplicates)}")
-        self.items = list(items)
+        # write first: when the write raises, the old items stay loaded
         self.store.prune_items(names)
+        self.items = list(items)
         self.log.info(
             "checklist loaded: %d item(s) (%d automatic)",
             len(self.items),
