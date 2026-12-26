@@ -5,8 +5,11 @@
 end is announced, and /info shows it with the time since it began."""
 
 import datetime
+import logging
+import threading
 
 import pytest
+from chimera.controllers.scheduler.status import SchedulerStatus
 
 from chimera_supervisor.cli import supervisor as cli
 from chimera_supervisor.core import checklist
@@ -25,6 +28,10 @@ close_on_rain:
 park:
   responses:
     - action: stop_all
+on_scheduler_error:
+  responses:
+    - action: notify
+      message: scheduler hook ran
 """
 
 T0 = datetime.datetime(2026, 7, 6, 3, 0, tzinfo=datetime.UTC)
@@ -44,6 +51,7 @@ def supervisor(tmp_path):
     sup.engine.load(checklist.load_directory(tmp_path))
     sup.clock = T0
     sup._now = lambda: sup.clock
+    sup.log = logging.getLogger("tests.supervisor")
     return sup
 
 
@@ -129,3 +137,54 @@ def test_the_cli_names_who_stopped_and_started(monkeypatch):
     cli.cmd_start(None)
 
     assert calls == [("stop", "ana (CLI)"), ("start", "ana (CLI)")]
+
+
+def scheduler_error(supervisor):
+    """The scheduler reports an ERROR program, which starts the hook."""
+    supervisor._watch_program_complete(None, SchedulerStatus.ERROR, "boom")
+
+
+def join_hook():
+    for thread in threading.enumerate():
+        if thread.name == "hook-on_scheduler_error":
+            thread.join(timeout=5)
+
+
+def hook_ran(supervisor):
+    return "scheduler hook ran" in supervisor.engine.ctx.notifier.messages
+
+
+def test_an_event_hook_runs_while_the_checklist_runs(supervisor):
+    scheduler_error(supervisor)
+    join_hook()
+
+    assert hook_ran(supervisor)
+
+
+def test_an_event_hook_is_skipped_while_the_checklist_is_stopped(supervisor, caplog):
+    supervisor.stop_checklist("ana")
+
+    scheduler_error(supervisor)
+    join_hook()
+
+    assert not hook_ran(supervisor)
+    assert "hook 'on_scheduler_error' skipped: the checklist is stopped" in caplog.text
+
+
+def test_a_deactivated_event_hook_is_skipped(supervisor, caplog):
+    supervisor.deactivate("on_scheduler_error")
+
+    scheduler_error(supervisor)
+    join_hook()
+
+    assert not hook_ran(supervisor)
+    assert "hook 'on_scheduler_error' skipped: the item is inactive" in caplog.text
+
+
+def test_a_stop_while_the_hook_waits_for_a_cycle_skips_it(supervisor):
+    with supervisor._cycle_lock:  # a cycle or a /run holds the lock
+        scheduler_error(supervisor)
+        supervisor.stop_checklist("ana")
+    join_hook()
+
+    assert not hook_ran(supervisor)

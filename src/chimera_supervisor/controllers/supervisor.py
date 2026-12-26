@@ -433,11 +433,11 @@ class Supervisor(ChimeraObject):
         """Run an item's responses immediately (skips its conditions).
 
         Serialised against the checklist cycle: this is reachable from the
-        Telegram thread, from _run_hook threads and from the CLI over the
-        bus, none of which held _cycle_lock, so `/run park_telescope` could
-        drive the same telescope and dome proxies as a concurrent
-        open_dome_at_sunset — or run while reload_checklist was swapping
-        engine.items and engine.ctx underneath it.
+        Telegram thread and from the CLI over the bus, neither of which
+        held _cycle_lock, so `/run park_telescope` could drive the same
+        telescope and dome proxies as a concurrent open_dome_at_sunset — or
+        run while reload_checklist was swapping engine.items and engine.ctx
+        underneath it.
 
         The wait is BOUNDED: an operator command that cannot get in says so
         instead of hanging the bot behind a slow cycle.
@@ -606,8 +606,31 @@ class Supervisor(ChimeraObject):
         on the bus dispatch pool; running responses (which issue further bus
         requests) inline there can exhaust the pool and deadlock the bus."""
         threading.Thread(
-            target=self.run_action, args=(name,), name=f"hook-{name}", daemon=True
+            target=self._hook, args=(name,), name=f"hook-{name}", daemon=True
         ).start()
+
+    def _hook(self, name: str) -> None:
+        """Run an event hook unless the checklist is stopped or the item is
+        inactive: a hook runs by itself, like an automatic item.  The test
+        runs under _cycle_lock, so a stop that comes while the hook waits
+        for a cycle also skips it."""
+        if not self._cycle_lock.acquire(timeout=self._OPERATOR_LOCK_WAIT):
+            self.log.warning(
+                "hook %r skipped: checklist cycle still busy after %.0f s",
+                name,
+                self._OPERATOR_LOCK_WAIT,
+            )
+            return
+        try:
+            item = self.engine.item(name)
+            if not self._running:
+                self.log.warning("hook %r skipped: the checklist is stopped", name)
+            elif item is not None and not item.active:
+                self.log.warning("hook %r skipped: the item is inactive", name)
+            else:
+                self.engine.run_action(name)
+        finally:
+            self._cycle_lock.release()
 
     def _watch_tracking_stopped(self, status):
         # status OK is deliberately NOT broadcast: the scheduler stops
