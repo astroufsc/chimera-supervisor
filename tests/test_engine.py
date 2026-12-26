@@ -207,6 +207,33 @@ reopen:
     assert ctx.flags.get_since("reopen", 0) is not None
 
 
+def test_load_manual_runs_no_item_and_keeps_the_stored_state():
+    engine, ctx = make_engine(CLOSE_ON_DEW)
+    items = list(engine.items)
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    ctx.weather_stations[0].values.update(temperature=10.0, dew_point=8.0)
+    engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+
+    engine.load_manual([])
+    dome.slit_open = True
+    engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+    assert ctx.flags.item_status("close_on_dew") is True
+
+    # the stored status is still True, so the item does not run again
+    engine.load(items)
+    engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+    # and it runs on the next change
+    dome.slit_open = False
+    engine.run_cycle()
+    dome.slit_open = True
+    engine.run_cycle()
+    assert dome.calls == ["close_slit", "close_slit"]
+
+
 def test_condition_crash_counts_as_failed():
     engine, ctx = make_engine(CLOSE_ON_DEW)
     ctx.domes[0].slit_open = True
