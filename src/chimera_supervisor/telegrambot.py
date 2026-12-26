@@ -292,9 +292,12 @@ class TelegramNotifier:
                 continue
             if outgoing.photo is not None:
                 self._send_photo(outgoing.photo, outgoing.text)
-                continue
-            for chat_id in self._broadcast_ids:
-                self._send("send_message", chat_id, text=outgoing.text)
+            else:
+                self._send_text(outgoing.text)
+
+    def _send_text(self, text: str) -> None:
+        for chat_id in self._broadcast_ids:
+            self._send("send_message", chat_id, text=text)
 
     def _send(self, method: str, chat_id: int, timeout: float = 30.0, **kwargs) -> None:
         """Call the bot ``method`` for one chat from the sender thread.
@@ -327,6 +330,8 @@ class TelegramNotifier:
     def _send_photo(self, url: str, message: str) -> None:
         # observatory cameras live on the local network, so fetch the image
         # here and upload the bytes (Telegram's servers can't reach the URL).
+        # The text sent instead of a photo goes out from here, not through
+        # the queue, so that it keeps the place of the photo.
         try:
             payload = self._fetch_photo(str(url))
         except FileNotFoundError:
@@ -337,11 +342,11 @@ class TelegramNotifier:
             # announced (2026-07-22). Fall back to the text.
             self.log.info("photo %s does not exist (yet); sending text only", url)
             if message:
-                self.broadcast(message)
+                self._send_text(message)
             return
         except Exception:
             self.log.exception("could not fetch photo from %s", url)
-            self.broadcast(f"Could not fetch photo from {url}\n{message}")
+            self._send_text(f"Could not fetch photo from {url}\n{message}")
             return
         for chat_id in self._broadcast_ids:
             self._send(

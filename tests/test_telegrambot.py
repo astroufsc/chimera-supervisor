@@ -6,7 +6,9 @@ python-telegram-bot application that talks to a fake Bot API: nothing it
 does may block the caller, and the bot comes back after a failure."""
 
 import asyncio
+import base64
 import datetime
+import http.server
 import json
 import logging
 import threading
@@ -184,6 +186,44 @@ def bot_api(monkeypatch):
 
     monkeypatch.setattr(telegram.ext.Application, "builder", staticmethod(builder))
     return api
+
+
+class CameraHandler(http.server.BaseHTTPRequestHandler):
+    """Serves /cam.jpg; with ``server.credentials`` set, only to a request
+    with those credentials in a basic Authorization header."""
+
+    def do_GET(self):  # noqa: N802
+        self.server.requests.append((self.path, self.headers.get("Authorization")))
+        credentials = self.server.credentials
+        if credentials is not None:
+            expected = "Basic " + base64.b64encode(credentials.encode()).decode()
+            if self.headers.get("Authorization") != expected:
+                self.send_error(401)
+                return
+        if self.path.split("?")[0] != "/cam.jpg":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(b"camera jpeg")))
+        self.end_headers()
+        self.wfile.write(b"camera jpeg")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def camera():
+    """A camera on the local network: an HTTP server on 127.0.0.1."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CameraHandler)
+    server.credentials = None
+    server.requests = []
+    server.url = f"http://127.0.0.1:{server.server_address[1]}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
 
 
 class RecordingEvent(threading.Event):
@@ -397,3 +437,17 @@ def test_a_message_refused_with_429_goes_out_after_the_wait(make_notifier, tmp_p
     assert app.bot.sent == [
         ("text", chat, text) for text in ("one", "two", "three") for chat in CHATS
     ] + [("photo", chat, b"jpeg bytes", "all-sky now") for chat in CHATS]
+
+
+def test_the_text_of_a_failed_photo_keeps_its_place(make_notifier, camera):
+    app = FakeApplication()
+    notifier = make_notifier(app)
+    notifier.broadcast_photo(f"{camera.url}/missing.jpg", "the dome")
+    notifier.broadcast("later")
+    notifier.start()
+
+    assert wait_for(lambda: len(app.bot.sent) == 2 * len(CHATS))
+    texts = [entry[2] for entry in app.bot.sent]
+    assert texts == [
+        f"Could not fetch photo from {camera.url}/missing.jpg\nthe dome"
+    ] * len(CHATS) + ["later"] * len(CHATS)
