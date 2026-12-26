@@ -26,6 +26,13 @@ close_on_rain:
       slit: open
   responses:
     - action: stop_all
+close_on_dew:
+  active: false
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: stop_all
 park:
   responses:
     - action: stop_all
@@ -107,16 +114,58 @@ def test_deactivate_and_activate_are_announced_and_shown_in_info(supervisor):
 
 
 def test_a_reload_ends_a_deactivation_and_says_so(supervisor):
-    supervisor.deactivate("close_on_rain")
+    supervisor.deactivate("close_on_rain", "ana")
+    supervisor.clock = T0 + datetime.timedelta(minutes=10)
 
     supervisor.reload_checklist()
 
     assert supervisor.engine.item("close_on_rain").active is True
-    assert (
-        "close_on_rain take their 'active' setting from the files"
-        in (supervisor.notifier.messages[-1])
+    assert supervisor.notifier.messages[-1] == (
+        "Checklist reloaded: item 'close_on_rain' is active again, as in its "
+        "file; it was deactivated by ana since 2026-07-06 03:00 UTC (10m ago)."
     )
     assert "close_on_rain" not in supervisor.status_summary()
+
+
+def test_activating_an_item_that_its_file_switches_off_is_announced(supervisor):
+    assert supervisor.activate("close_on_dew", "ana") is True
+    assert supervisor.notifier.messages == [
+        "Item 'close_on_dew' activated by ana; its file has 'active: false', "
+        "so a reload deactivates it again."
+    ]
+
+    supervisor.reload_checklist()
+
+    assert supervisor.engine.item("close_on_dew").active is False
+    assert supervisor.notifier.messages[-1] == (
+        "Checklist reloaded: item 'close_on_dew' is DEACTIVATED, as in its "
+        "file: it does not run by itself until it is activated."
+    )
+
+
+def test_a_reload_announces_an_item_that_its_file_now_switches_off(
+    supervisor, tmp_path
+):
+    (tmp_path / "checklist.yaml").write_text(
+        CHECKLIST.replace("close_on_rain:\n", "close_on_rain:\n  active: false\n")
+    )
+
+    supervisor.reload_checklist()
+
+    assert supervisor.engine.item("close_on_rain").active is False
+    assert supervisor.notifier.messages == [
+        "Checklist reloaded: item 'close_on_rain' is DEACTIVATED, as in its "
+        "file: it does not run by itself until it is activated."
+    ]
+
+
+def test_a_switch_that_changes_nothing_is_not_announced(supervisor):
+    assert supervisor.activate("close_on_rain") is True
+    assert supervisor.deactivate("close_on_dew") is True
+    supervisor.reload_checklist()
+
+    assert supervisor.notifier.messages == []
+    assert "DEACTIVATED" not in supervisor.status_summary()
 
 
 def test_a_reload_that_fails_to_write_keeps_the_items_and_info(supervisor):

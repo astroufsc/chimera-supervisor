@@ -266,9 +266,13 @@ Switching automation off is never silent. `stop_checklist` (CLI
 `chimera-supervisor stop`) stops every automatic item, the safety items
 included, and `deactivate` switches off one item. Each is broadcast with who
 did it when known (the CLI sends the user name), and so is its end:
-`start_checklist`, `activate`, or a reload for a deactivated item. `/info`
-(`status_summary`) starts with the checklist state and lists the deactivated
-items, each with the time it began and how long ago that was. Neither ends
+`start_checklist`, `activate`, or a reload. Every real change of an item's
+`active` is broadcast: `activate` of an item that its file switches off
+says that a reload switches it off again, and a reload, which gives each
+item the setting of its file, announces each item that it switches on or
+off. `/info` (`status_summary`) starts with the checklist state and lists
+the deactivated items, each with the time it began and how long ago that
+was. Neither ends
 by itself after a time: an automatic end could reopen the dome without the
 person who stopped it knowing, so `/info` shows how long it has lasted
 instead. A chimera restart starts the checklist again with every item as in

@@ -403,15 +403,11 @@ class Supervisor(ChimeraObject):
             return message
         with self._cycle_lock:
             self.engine.ctx = self._build_context()
+            before = {item.name: item.active for item in self.engine.items}
             self.engine.load(items)
-        if self._deactivated:
-            # the new items take their `active` setting from the files
-            names = ", ".join(sorted(self._deactivated))
-            self._deactivated.clear()
-            self._announce(
-                f"Checklist reloaded: {names} take their 'active' setting "
-                "from the files again."
-            )
+            changes = self._reloaded(before)
+        for change in changes:
+            self._announce(change)
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
             f"({len(self.engine.manual_items())} manual)"
@@ -428,6 +424,33 @@ class Supervisor(ChimeraObject):
             return message
         self.log.info(message)
         return message
+
+    def _reloaded(self, before: dict[str, bool]) -> list[str]:
+        """A message for each item whose ``active`` a reload changed,
+        against ``before`` (item name -> ``active`` before the reload).  The
+        new items take ``active`` from their files, so no item stays
+        deactivated by an operator."""
+        now = self._now()
+        messages = []
+        for item in self.engine.items:
+            if before.get(item.name, item.active) == item.active:
+                continue
+            if not item.active:
+                messages.append(
+                    f"Checklist reloaded: item {item.name!r} is DEACTIVATED, as "
+                    "in its file: it does not run by itself until it is activated."
+                )
+                continue
+            message = (
+                f"Checklist reloaded: item {item.name!r} is active again, as in "
+                "its file"
+            )
+            if item.name in self._deactivated:
+                since, by = self._deactivated[item.name]
+                message += f"; it was deactivated{_by(by)} since {_since(since, now)}"
+            messages.append(message + ".")
+        self._deactivated.clear()
+        return messages
 
     #: how long an operator command waits for the current checklist cycle
     #: before answering "busy" (a cycle can legitimately take proxy_timeout)
@@ -483,6 +506,8 @@ class Supervisor(ChimeraObject):
         item = self.engine.item(name)
         if item is None:
             return False
+        if item.active:
+            return True
         item.active = True
         if name in self._deactivated:
             since, _ = self._deactivated.pop(name)
@@ -490,19 +515,26 @@ class Supervisor(ChimeraObject):
                 f"Item {name!r} activated again{_by(by)}; it was deactivated "
                 f"since {_since(since, self._now())}."
             )
+        else:
+            # only a load sets an item inactive without _deactivated
+            self._announce(
+                f"Item {name!r} activated{_by(by)}; its file has 'active: false', "
+                "so a reload deactivates it again."
+            )
         return True
 
     def deactivate(self, name: str, by: str = "") -> bool:
         item = self.engine.item(name)
         if item is None:
             return False
+        if not item.active:
+            return True
         item.active = False
-        if name not in self._deactivated:
-            self._deactivated[name] = (self._now(), by)
-            self._announce(
-                f"Item {name!r} DEACTIVATED{_by(by)}: it does not run by itself "
-                "until it is activated or the checklist is reloaded."
-            )
+        self._deactivated[name] = (self._now(), by)
+        self._announce(
+            f"Item {name!r} DEACTIVATED{_by(by)}: it does not run by itself "
+            "until it is activated or a reload gives it the setting of its file."
+        )
         return True
 
     def start_checklist(self, by: str = "") -> bool:
