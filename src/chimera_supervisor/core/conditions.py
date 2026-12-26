@@ -30,6 +30,7 @@ from chimera_supervisor.core.durations import format_duration, parse_duration
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag
 from chimera_supervisor.core.parsing import (
+    as_bool,
     as_choice,
     as_float,
     as_int,
@@ -268,40 +269,87 @@ def _read(ctx: Context, role: str, key: str) -> tuple[Any, str | None]:
 
 @dataclass(frozen=True)
 class DomeCondition(Condition):
-    """``slit: open|closed`` or ``flap: open|closed``."""
+    """``slit: open|closed``, ``flap: open|closed``, or
+    ``follows_telescope: true|false`` with ``tolerance: <degrees>``: whether
+    the dome azimuth is within the tolerance of the telescope azimuth."""
 
     kind: ClassVar[str] = "dome"
 
-    part: str  # "slit" | "flap"
-    state: str  # "open" | "closed"
+    part: str  # "slit" | "flap" | "follows_telescope"
+    state: str  # "open" | "closed"; "follows" | "off" for follows_telescope
+    tolerance: float | None = None
 
     @classmethod
     def _from_config(cls, cfg: dict, source: str) -> "DomeCondition":
+        label = "condition: dome"
+        parts = {"slit", "flap", "follows_telescope"}
         check_keys(
-            cfg,
-            kind="condition: dome",
-            source=source,
-            allowed={"condition", "slit", "flap"},
+            cfg, kind=label, source=source, allowed={"condition", "tolerance"} | parts
         )
-        part = one_of(cfg, {"slit", "flap"}, kind="condition: dome", source=source)
-        state = as_choice(
-            cfg[part],
-            {"open", "closed"},
-            kind="condition: dome",
-            key=part,
-            source=source,
+        part = one_of(cfg, parts, kind=label, source=source)
+        if part != "follows_telescope":
+            if "tolerance" in cfg:
+                raise ConfigError(
+                    f"{label}: tolerance: only with follows_telescope", source=source
+                )
+            state = as_choice(
+                cfg[part], {"open", "closed"}, kind=label, key=part, source=source
+            )
+            return cls(part=part, state=state)
+        follows = as_bool(cfg[part], kind=label, key=part, source=source)
+        if "tolerance" not in cfg:
+            raise ConfigError(
+                f"{label}: follows_telescope needs tolerance: <degrees>",
+                source=source,
+            )
+        tolerance = as_float(
+            cfg["tolerance"], kind=label, key="tolerance", source=source
         )
-        return cls(part=part, state=state)
+        if not 0 < tolerance < 180:
+            raise ConfigError(
+                f"{label}: tolerance: expected degrees between 0 and 180, "
+                f"got {tolerance:g}",
+                source=source,
+            )
+        return cls(
+            part=part, state="follows" if follows else "off", tolerance=tolerance
+        )
 
     def to_config(self) -> dict:
-        return {"condition": self.kind, self.part: self.state}
+        if self.part != "follows_telescope":
+            return {"condition": self.kind, self.part: self.state}
+        return {
+            "condition": self.kind,
+            self.part: self.state == "follows",
+            "tolerance": self.tolerance,
+        }
 
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        if self.part == "follows_telescope":
+            return self._follows(ctx)
         is_open, error = _read(ctx, "domes", f"{self.part}_open")
         if error is not None:
             return Result(None, f"dome {self.part} is unknown: {error}")
         passed = is_open if self.state == "open" else not is_open
         return Result(passed, f"dome {self.part} is {'open' if is_open else 'closed'}")
+
+    def _follows(self, ctx: Context) -> Result:
+        dome_az, error = _read(ctx, "domes", "az")
+        if error is not None:
+            return Result(None, f"dome azimuth is unknown: {error}")
+        telescope_az, error = _read(ctx, "telescopes", "az")
+        if error is not None:
+            return Result(None, f"telescope azimuth is unknown: {error}")
+        # the shorter way around the circle, so 359 and 1 are 2 degrees apart
+        offset = abs((dome_az - telescope_az + 180.0) % 360.0 - 180.0)
+        follows = offset <= self.tolerance
+        passed = follows == (self.state == "follows")
+        return Result(
+            passed,
+            f"dome azimuth {dome_az:.1f} is {offset:.1f} deg from the telescope "
+            f"azimuth {telescope_az:.1f} ({'within' if follows else 'beyond'} "
+            f"{self.tolerance:g} deg)",
+        )
 
 
 #: telescope state -> (snapshot key, the value that passes)
