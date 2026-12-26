@@ -24,6 +24,7 @@ import queue
 import socket
 import ssl
 import threading
+import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -370,33 +371,51 @@ class TelegramNotifier:
         for chat_id in self._broadcast_ids:
             self._send("send_message", chat_id, text=text)
 
-    def _send(self, method: str, chat_id: int, timeout: float = 30.0, **kwargs) -> None:
-        """Call the bot ``method`` for one chat from the sender thread.
+    def _send(
+        self,
+        method: str,
+        chat_id: int,
+        timeout: float = 30.0,
+        deadline: float | None = None,
+        wake: threading.Event | None = None,
+        **kwargs,
+    ):
+        """Call the bot ``method`` for one chat; return its result, or None
+        when it fails.
 
         When Telegram refuses with 429 (flood control, as after an outage
         when the whole queue goes out), wait as long as it asks and send the
         same message again: a dropped message would be one of the newest.
+        The wait ends early when ``wake`` is set, by default when the
+        notifier stops.  With a ``deadline`` (a ``time.monotonic()`` value),
+        a message that could only go out again after it is given up.
         """
+        wake = wake if wake is not None else self._stopping
         while True:
             try:
                 call = getattr(self._app.bot, method)(chat_id=chat_id, **kwargs)
-                self._submit(call, timeout=timeout)
-                return
+                return self._submit(call, timeout=timeout)
             except telegram.error.RetryAfter as error:
                 # an int, or a timedelta when PTB_TIMEDELTA is set
                 wait = error.retry_after
                 if isinstance(wait, datetime.timedelta):
                     wait = wait.total_seconds()
+                if deadline is not None and time.monotonic() + wait >= deadline:
+                    self.log.warning(
+                        "telegram flood control: no time left to send to %s again",
+                        chat_id,
+                    )
+                    return None
                 self.log.warning(
                     "telegram flood control: sending to %s again in %.0f s",
                     chat_id,
                     wait,
                 )
-                if self._stopping.wait(wait):
-                    return
+                if wake.wait(wait):
+                    return None
             except Exception:
                 self.log.exception("could not send to %s", chat_id)
-                return
+                return None
 
     def _send_photo(self, photo: bytes | str, message: str) -> None:
         if isinstance(photo, str):
@@ -489,7 +508,9 @@ class TelegramNotifier:
         answer from an authorized chat wins.  Times out to "no".
 
         The question first waits, at most ``_ASK_QUEUE_WAIT`` seconds, for
-        the broadcasts queued before it."""
+        the broadcasts queued before it.  When Telegram refuses the question
+        with 429, it goes out again after the wait that Telegram asks for,
+        and that wait counts against ``timeout``."""
         if not self._listen_ids or not self._running.is_set():
             return "no"
         self._wait_for_outbox(_ASK_QUEUE_WAIT)
@@ -509,20 +530,24 @@ class TelegramNotifier:
                 ]
             ]
         )
-        try:
-            for chat_id in self._listen_ids:
-                message = self._submit(
-                    self._app.bot.send_message(
-                        chat_id=chat_id,
-                        text=f"[waiting {seconds:.0f}s] {question}",
-                        reply_markup=keyboard,
-                    )
-                )
+        # sending, and waiting after a 429, count against the timeout, so
+        # that a question never holds its caller longer than ``timeout``
+        deadline = time.monotonic() + seconds
+        for chat_id in self._listen_ids:
+            if pending.event.is_set() or time.monotonic() >= deadline:
+                break  # answered already, or no time left to answer
+            message = self._send(
+                "send_message",
+                chat_id,
+                deadline=deadline,
+                wake=pending.event,
+                text=f"[waiting {seconds:.0f}s] {question}",
+                reply_markup=keyboard,
+            )
+            if message is not None:
                 pending.messages.append(message)
-        except Exception:
-            self.log.exception("could not send question")
 
-        pending.event.wait(seconds)
+        pending.event.wait(max(0.0, deadline - time.monotonic()))
         self._pending.pop(pending.token, None)
 
         if pending.answer is None:

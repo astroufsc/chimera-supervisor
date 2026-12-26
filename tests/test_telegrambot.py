@@ -106,6 +106,11 @@ class FakeBotApi(telegram.request.BaseRequest):
         self.calls: list[str] = []
         #: (chat id, text) of each sendMessage
         self.sent: list[tuple[int, str]] = []
+        #: the buttons of each sendMessage that has them
+        self.buttons: list[list[str]] = []
+        #: seconds of retry_after for each of the next sendMessage calls
+        #: that Telegram refuses with 429
+        self.flood: list[int] = []
 
     @property
     def read_timeout(self):
@@ -130,9 +135,21 @@ class FakeBotApi(telegram.request.BaseRequest):
         elif endpoint == "getUpdates":
             await asyncio.sleep(0.01)
             result, self.updates = self.updates, []
+        elif endpoint == "sendMessage" and self.flood:
+            retry_after = self.flood.pop(0)
+            answer = {
+                "ok": False,
+                "error_code": 429,
+                "description": f"Too Many Requests: retry after {retry_after}",
+                "parameters": {"retry_after": retry_after},
+            }
+            return 429, json.dumps(answer).encode()
         elif endpoint == "sendMessage":
             chat_id, text = parameters["chat_id"], parameters["text"]
             self.sent.append((chat_id, text))
+            if "reply_markup" in parameters:
+                rows = parameters["reply_markup"]["inline_keyboard"]
+                self.buttons.append([b["callback_data"] for row in rows for b in row])
             result = {
                 "message_id": len(self.sent),
                 "date": int(time.time()),
@@ -157,6 +174,25 @@ def command(update_id: int, text: str, age: datetime.timedelta) -> dict:
             "from": {"id": CHATS[0], "is_bot": False, "first_name": "Operator"},
             "text": text,
             "entities": [{"type": "bot_command", "offset": 0, "length": len(name)}],
+        },
+    }
+
+
+def button_press(update_id: int, data: str) -> dict:
+    """An update for a press of the button with ``data``, in CHATS[0]."""
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": str(update_id),
+            "from": {"id": CHATS[0], "is_bot": False, "first_name": "Operator"},
+            "chat_instance": "1",
+            "data": data,
+            "message": {
+                "message_id": 1,
+                "date": int(time.time()),
+                "chat": {"id": CHATS[0], "type": "private"},
+                "text": "question",
+            },
         },
     }
 
@@ -499,9 +535,9 @@ def test_a_local_photo_is_read_when_it_is_queued(make_notifier, tmp_path):
     ]
 
 
-def ask_in_thread(notifier, question):
+def ask_in_thread(notifier, question, seconds=1):
     answers = []
-    timeout = datetime.timedelta(seconds=1)
+    timeout = datetime.timedelta(seconds=seconds)
     asker = threading.Thread(
         target=lambda: answers.append(notifier.ask(question, timeout)), daemon=True
     )
@@ -580,3 +616,37 @@ def test_a_failed_photo_url_shows_no_credentials(make_notifier, camera, caplog):
     assert app.bot.sent == [("text", chat, text) for chat in CHATS]
     for secret in ("s3cret", "abc123"):
         assert secret not in caplog.text
+
+
+def test_a_question_refused_with_429_is_asked_again(make_notifier, bot_api):
+    notifier = make_notifier(listen_ids=[CHATS[0]])
+    notifier.start()
+    assert wait_for(notifier._running.is_set)
+
+    bot_api.flood = [1]  # Telegram refuses the question once
+    started = time.monotonic()
+    asker, answers = ask_in_thread(notifier, "Open the dome?", 10)
+    assert wait_for(lambda: bot_api.buttons), "the question was not asked again"
+    assert time.monotonic() - started >= 1.0, "it did not wait as Telegram asked"
+    assert bot_api.sent == [(CHATS[0], "[waiting 10s] Open the dome?")]
+
+    yes = next(data for data in bot_api.buttons[0] if data.endswith(":yes"))
+    bot_api.updates = [button_press(1, yes)]
+    asker.join(timeout=5)
+    assert answers == ["yes"]
+
+
+def test_a_retry_of_a_question_ends_with_the_timeout_of_the_question(
+    make_notifier, bot_api
+):
+    notifier = make_notifier(listen_ids=[CHATS[0]])
+    notifier.start()
+    assert wait_for(notifier._running.is_set)
+
+    bot_api.flood = [30]  # Telegram asks for a wait longer than the timeout
+    started = time.monotonic()
+    asker, answers = ask_in_thread(notifier, "Open the dome?", 1)
+    asker.join(timeout=5)
+    assert answers == ["no"]
+    assert time.monotonic() - started < 3.0
+    assert bot_api.sent == []

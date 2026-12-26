@@ -267,9 +267,11 @@ supervisor logic:
   such as "(queued 21:04 UTC)". When Telegram refuses a message with 429
   (flood control), the sender waits as long as Telegram asks and sends the
   same message again. `ask` waits up to 30 s for the messages queued before
-  the question. When the bot fails to start, or its polling task ends, its
-  thread starts a new bot after 5 s, doubling with each failure in a row up
-  to 5 min, and logs only the first failure of a row as an error. A future
+  the question. It sends the question itself, with the same retry after a
+  429, and the retry waits count against the timeout of the question. When
+  the bot fails to start, or its polling task ends, its thread starts a new
+  bot after 5 s, doubling with each failure in a row up to 5 min, and logs
+  only the first failure of a row as an error. A future
   `slackbot.py` implements the same two protocols (`Notifier` + command
   transport delegating to `OperatorCommands`) and plugs into the controller's
   `_setup_notifier()` unchanged.

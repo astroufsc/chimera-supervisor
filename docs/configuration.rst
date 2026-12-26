@@ -219,7 +219,10 @@ A message that goes out more than a minute after it was queued, for example
 after Telegram was out of reach, ends with its queue time, such as
 ``(queued 21:04 UTC)``. ``ask_operator`` waits up to 30 s for the messages
 queued before it, so that the question comes after the photo or message
-that it is about.
+that it is about. When Telegram refuses a message or a question because
+the bot sends too many (an answer 429), the bot waits as long as Telegram
+asks and sends it again. The waits of a question count against its
+``timeout``.
 
 ``run_script``::
 
