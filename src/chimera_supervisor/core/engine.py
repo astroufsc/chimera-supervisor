@@ -70,9 +70,11 @@ class Engine:
 
     def load(self, items: list[ChecklistItem]) -> None:
         """Run these items, and drop the stored state of every other item."""
-        self._set_items(items)
+        names = self._names(items)
+        # write first: when the write raises, the old items stay loaded
+        self.store.prune_items(names)
+        self.items = list(items)
         self.manual_only = False
-        self.store.prune_items([item.name for item in self.items])
         self.log.info(
             "checklist loaded: %d item(s) (%d automatic)",
             len(self.items),
@@ -87,18 +89,21 @@ class Engine:
         status and the timers of every item, also of the items that are not
         here, so that :meth:`load` finds them when it brings those items back.
         """
-        self._set_items(items)
+        self._names(items)
+        self.items = list(items)
         self.manual_only = True
         self.log.warning(
             "checklist loaded for manual runs only: %d item(s)", len(self.items)
         )
 
-    def _set_items(self, items: list[ChecklistItem]) -> None:
+    @staticmethod
+    def _names(items: list[ChecklistItem]) -> list[str]:
+        """The names of ``items``: ValueError when two have one name."""
         names = [item.name for item in items]
         duplicates = {name for name in names if names.count(name) > 1}
         if duplicates:
             raise ValueError(f"duplicate checklist item names: {sorted(duplicates)}")
-        self.items = list(items)
+        return names
 
     def item(self, name: str) -> ChecklistItem | None:
         for item in self.items:
