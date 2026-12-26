@@ -112,9 +112,6 @@ class Supervisor(ChimeraObject):
         # the cycle already holds it (same thread -> must be reentrant).
         self._cycle_lock = threading.RLock()
         self._worker: threading.Thread | None = None
-        # the items of each checklist file as last loaded, kept for a file
-        # that fails on the next reload
-        self._checklist_files: dict[str, list[checklist.ChecklistItem]] = {}
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -170,7 +167,7 @@ class Supervisor(ChimeraObject):
             ),
             log=self.log,
         )
-        self.reload_checklist()
+        self._load_checklist(at_start=True)
 
         # event subscription happens on the first control() tick: during
         # __start__ the bus is not serving yet, so proxies can't resolve
@@ -389,31 +386,45 @@ class Supervisor(ChimeraObject):
             self.log.exception("could not broadcast: %s", message)
 
     def reload_checklist(self) -> str:
-        """(Re)load every checklist YAML from checklist_dir.
+        """Reload every checklist YAML from checklist_dir, all or nothing:
+        when a file fails, the running checklist stays as it is."""
+        return self._load_checklist(at_start=False)
 
-        Each file loads on its own: a file that fails is broadcast and left
-        out, or, if an earlier load had it, its last good copy stays loaded.
+    def _load_checklist(self, at_start: bool) -> str:
+        """Load every checklist YAML from checklist_dir, all or nothing.
+
+        When every file loads, the engine runs the new items.  When any file
+        fails, the failures are broadcast and the engine keeps its items, with
+        their stored status and timers.  At start the engine has no items
+        yet: it takes the items of the files that loaded for manual runs
+        only, and runs no automatic item until a reload loads every file.
         """
         directory = os.path.expanduser(str(self["checklist_dir"]))
         try:
-            loaded = checklist.load_directory(directory, previous=self._checklist_files)
+            loaded = checklist.load_directory(directory)
+            errors = [str(error) for error in loaded.errors.values()]
         except ConfigError as e:
-            message = f"checklist reload FAILED, keeping previous configuration: {e}"
+            loaded = checklist.LoadedChecklist()
+            errors = [str(e)]
+        if errors:
+            with self._cycle_lock:
+                if at_start:
+                    self.engine.load_manual(loaded.items)
+                if self.engine.manual_only:
+                    outcome = "no automatic item runs until a reload loads every file"
+                else:
+                    outcome = "keeping the running checklist"
+            verb = "load" if at_start else "reload"
+            message = "\n".join(
+                [f"checklist {verb} FAILED, {outcome}:"]
+                + [f"- {error}" for error in errors]
+            )
             self._alert(message)
             return message
-        failures = []
-        for path, error in loaded.errors.items():
-            if path in loaded.kept:
-                failure = f"checklist file FAILED, keeping its last good copy: {error}"
-            else:
-                failure = f"checklist file FAILED, skipped: {error}"
-            self._alert(failure)
-            failures.append(failure)
         items = loaded.items
         with self._cycle_lock:
             self.engine.ctx = self._build_context()
             self.engine.load(items)
-        self._checklist_files = loaded.files
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
             f"({len(self.engine.manual_items())} manual)"
@@ -427,9 +438,9 @@ class Supervisor(ChimeraObject):
                 self.notifier.broadcast(message)
             except Exception:
                 self.log.exception("could not broadcast empty-checklist warning")
-            return "\n".join([message, *failures])
+            return message
         self.log.info(message)
-        return "\n".join([message, *failures])
+        return message
 
     #: how long an operator command waits for the current checklist cycle
     #: before answering "busy" (a cycle can legitimately take proxy_timeout)
