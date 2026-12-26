@@ -243,3 +243,8 @@ matching chimera event arrives:
 * ``on_object_too_low`` — telescope tracking stopped with
   ``OBJECT_TOO_LOW`` (the 1.x behavior of force-restarting robobs is gone;
   define this item to choose the reaction).
+
+A hook runs by itself, like an automatic item: it is skipped, and the skip
+is logged, while the checklist is stopped (``chimera-supervisor stop``) or
+while the item is inactive (``active: false``, or deactivated by an
+operator).

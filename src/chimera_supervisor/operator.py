@@ -55,7 +55,7 @@ class Reply:
 HELP = """Commands:
 /list - list procedures that can be run manually
 /run <item> - run a procedure by name
-/info - instrument flags and lock keys
+/info - checklist state, instrument flags and lock keys
 /lock <instrument> <key> - lock an instrument
 /unlock <instrument> <key> - release a lock key (use with care!)
 /reload - reload the checklist configuration files

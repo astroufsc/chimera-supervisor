@@ -262,6 +262,34 @@ supervisor logic:
   transport delegating to `OperatorCommands`) and plugs into the controller's
   `_setup_notifier()` unchanged.
 
+Switching automation off is never silent. `stop_checklist` (CLI
+`chimera-supervisor stop`) stops every automatic item, the safety items
+included, and `deactivate` switches off one item. Each is broadcast with who
+did it when known (the CLI sends the user name), and so is its end:
+`start_checklist`, `activate`, or a reload. Every real change of an item's
+`active` is broadcast: `activate` of an item that its file switches off
+says that a reload switches it off again, and a reload, which gives each
+item the setting of its file, announces each item that it switches on or
+off. `/info` (`status_summary`) starts with the checklist state, running,
+STOPPED, or EMPTY when no item is loaded, and the number of automatic items
+that are active. It then lists the deactivated items, each with the time it
+began and how long ago that was. Neither ends by itself after a time: an
+automatic end could reopen the dome without the person who stopped it
+knowing, so `/info` shows how long it has lasted instead. A chimera restart
+starts the checklist again with every item as in its file.
+
+A stop also ends the automatic item that runs when it comes: the engine
+reads `must_stop` before each response and ends the item there, also after
+an `ask_operator` answer. The item is not recorded as done, so after a start
+it runs again from its first response if its conditions still hold. A
+manual `run_action` (`/run`) does not read `must_stop`, so it still works
+while the checklist is stopped.
+
+`stop_checklist` sets `_running` to False before it sets `must_stop`. The
+worker clears `must_stop` under the cycle lock before it tests `_running`,
+and `run_cycle()` does not clear it. A stop that comes after that test thus
+ends the cycle, and an abort while the checklist runs ends one cycle only.
+
 Commands are only accepted from the configured chat ids (the legacy bot
 accepted `/run` from anyone). No telegram import happens unless a token is
 configured.

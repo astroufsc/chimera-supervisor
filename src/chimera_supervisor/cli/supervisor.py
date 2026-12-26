@@ -17,6 +17,7 @@ Online commands (talk to a running Supervisor controller):
 """
 
 import argparse
+import getpass
 import pathlib
 import random
 import sys
@@ -261,12 +262,20 @@ def cmd_unlock(args) -> int:
     return _online(args, call)
 
 
+def _who() -> str:
+    """Who runs this command, for the supervisor's broadcast."""
+    try:
+        return f"{getpass.getuser()} (CLI)"
+    except OSError:  # no user name for this uid, as in some containers
+        return "the CLI"
+
+
 def cmd_start(args) -> int:
-    return _online(args, lambda proxy: proxy.start_checklist() and None)
+    return _online(args, lambda proxy: proxy.start_checklist(_who()) and None)
 
 
 def cmd_stop(args) -> int:
-    return _online(args, lambda proxy: proxy.stop_checklist() and None)
+    return _online(args, lambda proxy: proxy.stop_checklist(_who()) and None)
 
 
 def cmd_wakeup(args) -> int:
