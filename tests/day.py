@@ -5,7 +5,7 @@
 like a quiet observatory.  Each step runs one cycle of the controller's
 safety loop and then one turn of its main loop, on the driver's thread: the
 responses that the safety loop hands off, and then a cycle of the other
-items.
+items.  The safety rules of the checklist run in shadow mode.
 
 The site is :class:`EphemSite`: it gives the controller the clock and the
 coordinates, from which the conditions compute the sun, and it computes the
@@ -25,7 +25,8 @@ few rules that the real controller and instruments supply:
   that succeed, and photos and messages go to a ``RecordingNotifier``.
 
 :func:`run_day` returns the timeline: which items ran their responses, and
-when.
+when, and each change of the action that the safety rules choose or of the
+reasons that hold.
 """
 
 import contextlib
@@ -339,6 +340,7 @@ def _supervisor(
     cycles of its loops itself."""
     supervisor = Supervisor()
     supervisor["checklist_dir"] = str(directory)
+    supervisor["safety_rules"] = "shadow"
     supervisor.store = observatory.store
     supervisor.notifier = observatory.notifier
     supervisor._locations = observatory.locations
@@ -387,6 +389,7 @@ def run_day(
 
     runs: list[_Run] = []
     open_runs: dict[str, _Run] = {}
+    chosen = None
     with _stubs():
         supervisor = _supervisor(observatory, directory, observer)
         for step in range(DAY // STEP):
@@ -394,6 +397,7 @@ def run_day(
             observatory.set_time(now)
             fired.clear()
             supervisor._safety_cycle()
+            rules = _rules(supervisor)
             # what control() does on each tick
             supervisor._trigger.set()
             supervisor._main_cycle()
@@ -410,8 +414,22 @@ def run_day(
                 run = _Run(name, tuple(failed), now, now)
                 runs.append(run)
                 open_runs[name] = run
+            if rules is not None and rules != chosen:
+                chosen = rules
+                runs.append(_Run(rules, (), now, now))
 
     return _render(observatory.site, start, local, runs)
+
+
+def _rules(supervisor: Supervisor) -> str | None:
+    """The action that the safety rules chose in the last safety cycle,
+    with the reasons and holds that hold, or None without rules."""
+    runner = supervisor._rules
+    if runner is None or runner.decision is None:
+        return None
+    decision = runner.decision
+    names = f" ({', '.join(decision.names)})" if decision.names else ""
+    return f"safety rules: {decision.action}{names}"
 
 
 def _render(site: EphemSite, start, local, runs: list[_Run]) -> str:

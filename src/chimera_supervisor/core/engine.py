@@ -123,6 +123,8 @@ class Engine:
         #: id -> (response, thread) of the responses that passed their
         #: deadline and still run
         self._late: dict[int, tuple[Action, threading.Thread]] = {}
+        #: the items whose responses ran in the last cycle
+        self.ran: list[str] = []
         self._reader = SnapshotReader(self.log)
         self._stations = weather.StationLog(self.log)
 
@@ -184,6 +186,7 @@ class Engine:
         A set ``must_stop`` ends the cycle.  This method does not clear it:
         the caller clears it before it decides to run a cycle, so a stop that
         comes after that decision is kept."""
+        self.ran = []
         try:
             self.take_snapshot()
         except Exception as e:
@@ -305,6 +308,7 @@ class Engine:
                 "; ".join(messages),
                 len(item.responses),
             )
+            self.ran.append(item.name)
             if not self.run_responses(item, stoppable=True):
                 # not done: the stored status stays, so the item fires again
                 # after its backoff while its conditions hold

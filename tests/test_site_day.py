@@ -6,8 +6,9 @@
 For each site checklist in tests/fixtures/sites/ and each date, the driver
 in tests/day.py steps a fake clock from local noon through 24 h, one cycle
 of the safety loop and one of the main loop a minute, with the real sun of
-the site.  The timeline of the items that fired is compared with
-tests/fixtures/timelines/<site>-<date>.txt.
+the site.  The timeline of the items that fired, with each change of what
+the safety rules choose in shadow mode and of the reasons that hold, is
+compared with tests/fixtures/timelines/<site>-<date>.txt.
 
 A change of behavior changes the timelines.  To write them again, run
 
