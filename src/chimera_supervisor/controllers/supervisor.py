@@ -167,7 +167,7 @@ class Supervisor(ChimeraObject):
             ),
             log=self.log,
         )
-        self.reload_checklist()
+        self._load_checklist(at_start=True)
 
         # event subscription happens on the first control() tick: during
         # __start__ the bus is not serving yet, so proxies can't resolve
@@ -179,6 +179,13 @@ class Supervisor(ChimeraObject):
         self._worker.start()
 
         self.set_hz(self["freq"])
+
+        # last: the bot answers operators, so it starts only after everything
+        # above it succeeded (an earlier failure leaves no bot that answers
+        # for a supervisor that does not run).  Broadcasts made before this
+        # wait in its queue.
+        if hasattr(self.notifier, "start"):
+            self.notifier.start()
 
     def __stop__(self):
         self._shutdown.set()
@@ -279,7 +286,6 @@ class Supervisor(ChimeraObject):
             log=self.log,
             verify_ssl=bool(self["photo_verify_ssl"]),
         )
-        self.notifier.start()
 
     def _flag_names(self, role: str) -> list[str]:
         """Flag-board names for a role: bare name for a single instance,
@@ -371,18 +377,58 @@ class Supervisor(ChimeraObject):
     # operator API (CLI and Telegram bot)
     # ------------------------------------------------------------------
 
-    def reload_checklist(self) -> str:
-        """(Re)load every checklist YAML from checklist_dir."""
-        directory = os.path.expanduser(str(self["checklist_dir"]))
+    def _alert(self, message: str) -> None:
+        """Log an error and broadcast it to the operators."""
+        self.log.error(message)
         try:
-            items = checklist.load_directory(directory)
-        except ConfigError as e:
-            message = f"checklist reload FAILED, keeping previous configuration: {e}"
-            self.log.error(message)
-            return message
+            self.notifier.broadcast(message)
+        except Exception:
+            self.log.exception("could not broadcast: %s", message)
+
+    def reload_checklist(self) -> str:
+        """Reload every checklist YAML from checklist_dir, all or nothing:
+        when a file fails, the running checklist stays as it is."""
+        return self._load_checklist(at_start=False)
+
+    def _load_checklist(self, at_start: bool) -> str:
+        """Load every checklist YAML from checklist_dir, all or nothing.
+
+        When every file loads, the engine runs the new items.  When any file
+        fails, the failures are broadcast and the engine keeps its items, with
+        their stored status and timers.  At start the engine has no items
+        yet: it takes the items of the files that loaded for manual runs
+        only, and runs no automatic item until a reload loads every file.
+        """
+        directory = os.path.expanduser(str(self["checklist_dir"]))
+        # one lock from the read of the files until the engine has the new
+        # items: two reloads at the same time then load in turn, and the one
+        # that read the files last also sets the items last
         with self._cycle_lock:
-            self.engine.ctx = self._build_context()
-            self.engine.load(items)
+            try:
+                loaded = checklist.load_directory(directory)
+                errors = [str(error) for error in loaded.errors.values()]
+            except ConfigError as e:
+                loaded = checklist.LoadedChecklist()
+                errors = [str(e)]
+            if not errors:
+                self.engine.ctx = self._build_context()
+                self.engine.load(loaded.items)
+            elif at_start:
+                self.engine.load_manual(loaded.items)
+            manual_only = self.engine.manual_only
+        if errors:
+            if manual_only:
+                outcome = "no automatic item runs until a reload loads every file"
+            else:
+                outcome = "keeping the running checklist"
+            verb = "load" if at_start else "reload"
+            message = "\n".join(
+                [f"checklist {verb} FAILED, {outcome}:"]
+                + [f"- {error}" for error in errors]
+            )
+            self._alert(message)
+            return message
+        items = loaded.items
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
             f"({len(self.engine.manual_items())} manual)"

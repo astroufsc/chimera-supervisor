@@ -180,26 +180,72 @@ def parse_document(doc: object, source: str) -> list[ChecklistItem]:
         raise ConfigError("'checklist' must be a mapping of item names", source=source)
 
     items = []
+    names: set[str] = set()
     for name, cfg in body.items():
-        items.append(parse_item(str(name), cfg, source))
+        # YAML keeps keys such as 1 and "1" apart, but both give the item
+        # name "1"
+        if str(name) in names:
+            raise ConfigError(
+                f"duplicate item {str(name)!r} (defined twice in this file)",
+                source=source,
+            )
+        names.add(str(name))
+        try:
+            items.append(parse_item(str(name), cfg, source))
+        except ConfigError:
+            raise
+        except Exception as e:
+            # a value parser (a duration, a number) can raise a plain
+            # ValueError or TypeError; report it like every other bad value
+            raise ConfigError(f"item {name!r}: {e}", source=source) from e
     return items
 
 
-def load_file(path: str | pathlib.Path) -> list[ChecklistItem]:
+def read_document(path: str | pathlib.Path) -> object:
+    """Read a checklist file as a YAML document.  Every error of the read
+    is a ConfigError with the file name."""
     path = pathlib.Path(path)
     try:
-        doc = yaml.safe_load(path.read_text())
+        return yaml.safe_load(path.read_text())
     except yaml.YAMLError as e:
         raise ConfigError(f"invalid YAML: {e}", source=str(path)) from e
-    return parse_document(doc, str(path))
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"cannot read the file: {e}", source=str(path)) from e
+    except ValueError as e:
+        # a scalar that YAML reads as a date but that is no valid date (a
+        # 30th of February) raises a plain ValueError
+        raise ConfigError(f"invalid YAML value: {e}", source=str(path)) from e
 
 
-def load_directory(directory: str | pathlib.Path) -> list[ChecklistItem]:
-    """Load every ``*.yaml`` / ``*.yml`` in a directory; names must be unique.
+def load_file(path: str | pathlib.Path) -> list[ChecklistItem]:
+    return parse_document(read_document(path), str(path))
 
-    A missing directory is a configuration error, not an empty checklist: it
-    used to glob to nothing and report the cheerful "checklist loaded: 0
-    item(s)", leaving the supervisor running all night doing nothing.
+
+@dataclass
+class LoadedChecklist:
+    """What :func:`load_directory` loaded, file by file."""
+
+    #: file path -> its items, for each file that loaded, in name order
+    files: dict[str, list[ChecklistItem]] = field(default_factory=dict)
+    #: file path -> why that file failed to load
+    errors: dict[str, ConfigError] = field(default_factory=dict)
+
+    @property
+    def items(self) -> list[ChecklistItem]:
+        """The items of every file that loaded."""
+        return [item for items in self.files.values() for item in items]
+
+
+def load_directory(directory: str | pathlib.Path) -> LoadedChecklist:
+    """Load every ``*.yaml`` / ``*.yml`` in a directory, each file on its own.
+
+    A file that fails to parse, or that repeats an item name of a file loaded
+    before it (in name order), is left out as a whole and reported in
+    :attr:`LoadedChecklist.errors`.  The other files load.  The caller
+    decides what a failed file means for the whole checklist.
+
+    A missing directory is a configuration error, not an empty checklist:
+    globbing it would load nothing and report success.
     """
     directory = pathlib.Path(directory).expanduser()
     if not directory.is_dir():
@@ -207,21 +253,28 @@ def load_directory(directory: str | pathlib.Path) -> list[ChecklistItem]:
             f"checklist directory {str(directory)!r} does not exist "
             "(nothing would be supervised)"
         )
-    items: list[ChecklistItem] = []
+    loaded = LoadedChecklist()
     seen: dict[str, str] = {}
     paths = sorted(set(directory.glob("*.yaml")) | set(directory.glob("*.yml")))
     for path in paths:
         if path.name.startswith("."):
             continue
-        for item in load_file(path):
-            if item.name in seen:
-                raise ConfigError(
-                    f"duplicate item {item.name!r} (already defined in {seen[item.name]})",
-                    source=str(path),
-                )
-            seen[item.name] = str(path)
-            items.append(item)
-    return items
+        source = str(path)
+        try:
+            items = load_file(path)
+            for item in items:
+                if item.name in seen:
+                    raise ConfigError(
+                        f"duplicate item {item.name!r} "
+                        f"(already defined in {seen[item.name]})",
+                        source=source,
+                    )
+        except ConfigError as e:
+            loaded.errors[source] = e
+            continue
+        loaded.files[source] = items
+        seen.update((item.name, source) for item in items)
+    return loaded
 
 
 def dump_items(items: list[ChecklistItem]) -> str:

@@ -61,23 +61,44 @@ class Engine:
 
     def __post_init__(self) -> None:
         self.items: list[ChecklistItem] = []
+        #: True after load_manual(): run_cycle() then runs no item
+        self.manual_only = False
         self.must_stop = threading.Event()
         self._alerted: set[str] = set()
 
     # ------------------------------------------------------------------
 
     def load(self, items: list[ChecklistItem]) -> None:
-        names = [item.name for item in items]
-        duplicates = {name for name in names if names.count(name) > 1}
-        if duplicates:
-            raise ValueError(f"duplicate checklist item names: {sorted(duplicates)}")
-        self.items = list(items)
-        self.store.prune_items(names)
+        """Run these items, and drop the stored state of every other item."""
+        self._set_items(items)
+        self.manual_only = False
+        self.store.prune_items([item.name for item in self.items])
         self.log.info(
             "checklist loaded: %d item(s) (%d automatic)",
             len(self.items),
             sum(1 for i in self.items if i.automatic),
         )
+
+    def load_manual(self, items: list[ChecklistItem]) -> None:
+        """Take these items for manual runs only, until the next :meth:`load`.
+
+        :meth:`run_cycle` runs no item, so that an automatic item never runs
+        without the items of a file that failed to load.  The store keeps the
+        status and the timers of every item, also of the items that are not
+        here, so that :meth:`load` finds them when it brings those items back.
+        """
+        self._set_items(items)
+        self.manual_only = True
+        self.log.warning(
+            "checklist loaded for manual runs only: %d item(s)", len(self.items)
+        )
+
+    def _set_items(self, items: list[ChecklistItem]) -> None:
+        names = [item.name for item in items]
+        duplicates = {name for name in names if names.count(name) > 1}
+        if duplicates:
+            raise ValueError(f"duplicate checklist item names: {sorted(duplicates)}")
+        self.items = list(items)
 
     def item(self, name: str) -> ChecklistItem | None:
         for item in self.items:
@@ -98,8 +119,11 @@ class Engine:
     # ------------------------------------------------------------------
 
     def run_cycle(self) -> None:
-        """Evaluate every active automatic item once."""
+        """Evaluate every active automatic item once (none after
+        :meth:`load_manual`)."""
         self.must_stop.clear()
+        if self.manual_only:
+            return
         for item in self.items:
             if self.must_stop.is_set():
                 raise CheckAbortedError("checklist cycle aborted")

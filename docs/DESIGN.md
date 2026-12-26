@@ -47,8 +47,24 @@ New system: the Supervisor `__config__` gets `checklist_dir` (default
 `~/.chimera/supervisor`). At `__start__` (and on `reload`, also exposed via
 Telegram `/reload` and the CLI), every `*.yaml` in that directory is parsed and
 validated. The files are the single source of truth; nothing about definitions
-is ever written anywhere else. Malformed files are reported and skipped as a
-whole (never half-loaded).
+is ever written anywhere else. A load is all or nothing. When any file fails
+(a parse error, or an item name that is repeated in one file or across files),
+the supervisor broadcasts which files failed and why, and:
+
+- on reload, the whole running checklist keeps running unchanged;
+- at start, the engine takes the items of the files that loaded for manual
+  runs only (`Engine.load_manual`), and runs no automatic item until a reload
+  loads every file. Manual commands and the event hooks keep working.
+
+Only a load where every file loads replaces the items (`Engine.load`), and
+only that load drops the stored state (`item_state`, `condition_state`) of
+items that are gone. A failed load keeps the stored status and `for:` timers
+of every item. A load holds the cycle lock from the read of the files until
+the engine has the new items, so two reloads at the same time load in turn
+and the files read last are the ones that run. Every parse error, a plain
+`ValueError` from a value parser or from YAML included, becomes a
+`ConfigError` with the file name. The Telegram bot starts last in
+`__start__`, so it never answers for a supervisor whose start failed.
 
 ### New format
 

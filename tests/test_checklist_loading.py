@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
+
+"""Loading the checklist directory: every file loads, or the running
+checklist stays as it is."""
+
+import datetime
+import threading
+
+import pytest
+
+from chimera_supervisor.core import checklist
+from chimera_supervisor.core.exceptions import ConfigError
+from chimera_supervisor.notification import RecordingNotifier
+
+from .fakes import FakeSite
+
+GOOD = "{name}:\n  responses:\n    - action: stop_all\n"
+
+#: an automatic item: true for the whole afternoon of the fake site
+AFTER_SUNRISE = """
+{name}:
+  conditions:
+    - condition: time
+      after: sunrise
+  responses:
+    - action: notify
+      message: {name} ran
+"""
+
+#: a manual item that tells when it ran
+MANUAL = """
+{name}:
+  responses:
+    - action: notify
+      message: {name} ran
+"""
+
+#: ``1min`` is not a duration: parse_duration raises a plain ValueError
+BAD_DURATION = """
+slow_script:
+  responses:
+    - action: run_script
+      path: /bin/true
+      timeout: 1min
+"""
+
+
+def test_bad_duration_is_a_config_error_with_the_file_name(tmp_path):
+    path = tmp_path / "scripts.yaml"
+    path.write_text(BAD_DURATION)
+    with pytest.raises(ConfigError, match="scripts.yaml: item 'slow_script'"):
+        checklist.load_file(path)
+
+
+def test_an_impossible_date_is_a_config_error_with_the_file_name(tmp_path):
+    # yaml.safe_load() reads 2026-02-30 as a date and raises a plain ValueError
+    path = tmp_path / "dates.yaml"
+    path.write_text(
+        "x:\n  description: 2026-02-30\n  responses:\n    - action: stop_all\n"
+    )
+    with pytest.raises(ConfigError, match="dates.yaml: .*day is out of range"):
+        checklist.load_file(path)
+
+
+def test_validate_reports_an_impossible_date_as_a_failed_file(tmp_path, capsys):
+    from chimera_supervisor.cli.supervisor import main
+
+    (tmp_path / "dates.yaml").write_text(
+        "x:\n  description: 2026-02-30\n  responses:\n    - action: stop_all\n"
+    )
+    (tmp_path / "good.yaml").write_text(GOOD.format(name="y"))
+
+    assert main(["validate", str(tmp_path)]) == 1
+
+    out = capsys.readouterr().out
+    assert f"FAIL  {tmp_path / 'dates.yaml'}: " in out
+    assert "day is out of range" in out
+    assert f"OK    {tmp_path / 'good.yaml'}: 1 item(s)" in out
+
+
+def test_two_keys_with_one_name_are_an_error_of_their_file(tmp_path):
+    # the keys 1 and "1" are two keys in YAML, and both give the item name "1"
+    (tmp_path / "a.yaml").write_text(GOOD.format(name="a"))
+    (tmp_path / "b.yaml").write_text(GOOD.format(name="1") + GOOD.format(name='"1"'))
+
+    loaded = checklist.load_directory(tmp_path)
+
+    assert [item.name for item in loaded.items] == ["a"]
+    assert "duplicate item '1'" in str(loaded.errors[str(tmp_path / "b.yaml")])
+
+
+def test_load_directory_reports_each_file_that_failed(tmp_path):
+    (tmp_path / "a.yaml").write_text(GOOD.format(name="a"))
+    (tmp_path / "b.yaml").write_text(BAD_DURATION)
+    (tmp_path / "c.yaml").write_text(GOOD.format(name="c"))
+
+    loaded = checklist.load_directory(tmp_path)
+
+    assert [item.name for item in loaded.items] == ["a", "c"]
+    assert list(loaded.errors) == [str(tmp_path / "b.yaml")]
+
+
+# --------------------------------------------------------------------------
+# the controller
+# --------------------------------------------------------------------------
+
+
+class StartRecorder(RecordingNotifier):
+    """Records the checklist that the supervisor had when it started the bot."""
+
+    def __init__(self, supervisor):
+        super().__init__()
+        self._supervisor = supervisor
+        self.items_at_start = None
+
+    def start(self):
+        self.items_at_start = self._supervisor.items()
+
+    def stop(self):
+        pass
+
+
+@pytest.fixture
+def make_supervisor(tmp_path, monkeypatch):
+    """Supervisors on one checklist directory and one state database, at a
+    site where the sun rose five hours ago."""
+    from chimera_supervisor.controllers.supervisor import Supervisor
+
+    directory = tmp_path / "checklist"
+    directory.mkdir()
+    site = FakeSite(ut=datetime.datetime(2026, 7, 6, 15, 0))
+    made = []
+
+    def make():
+        sup = Supervisor()
+        for role in ("site", "telescope", "camera", "dome"):
+            sup[role] = None
+        sup["checklist_dir"] = str(directory)
+        sup["state_db"] = str(tmp_path / "state.db")
+        sup.recorder = StartRecorder(sup)
+        monkeypatch.setattr(sup, "_setup_logger", lambda: None)
+        monkeypatch.setattr(
+            sup, "_setup_notifier", lambda: setattr(sup, "notifier", sup.recorder)
+        )
+        monkeypatch.setattr(
+            sup, "_proxies", lambda role: [site] if role == "site" else []
+        )
+        made.append(sup)
+        return sup
+
+    yield make
+    for sup in made:
+        sup.__stop__()
+
+
+@pytest.fixture
+def supervisor(make_supervisor):
+    return make_supervisor()
+
+
+def test_a_start_with_a_failed_file_runs_no_automatic_item(supervisor, tmp_path):
+    directory = tmp_path / "checklist"
+    (directory / "open_close.yaml").write_text(
+        AFTER_SUNRISE.format(name="open_dome") + MANUAL.format(name="park")
+    )
+    (directory / "weather.yaml").write_text(BAD_DURATION)
+
+    supervisor.__start__()
+
+    [failure] = supervisor.recorder.messages
+    assert failure.startswith(
+        "checklist load FAILED, no automatic item runs until a reload loads every file"
+    )
+    assert "weather.yaml: item 'slow_script'" in failure
+    # the bot started after the checklist loaded
+    assert supervisor.recorder.items_at_start == ["open_dome", "park"]
+
+    supervisor.engine.run_cycle()
+    assert "open_dome ran" not in supervisor.recorder.messages
+    # manual commands keep working
+    assert supervisor.run_action("park")
+    assert "park ran" in supervisor.recorder.messages
+
+    # a reload that also fails changes nothing
+    (directory / "weather.yaml").write_text(BAD_DURATION + GOOD.format(name="dew"))
+    answer = supervisor.reload_checklist()
+    assert answer.startswith(
+        "checklist reload FAILED, no automatic item runs until a reload loads every file"
+    )
+    supervisor.engine.run_cycle()
+    assert "open_dome ran" not in supervisor.recorder.messages
+
+    (directory / "weather.yaml").write_text(GOOD.format(name="dew"))
+    answer = supervisor.reload_checklist()
+    assert answer.startswith("checklist loaded: 3 item(s)")
+    supervisor.engine.run_cycle()
+    assert "open_dome ran" in supervisor.recorder.messages
+
+
+def test_a_failed_reload_keeps_the_whole_running_checklist(supervisor, tmp_path):
+    directory = tmp_path / "checklist"
+    (directory / "open_close.yaml").write_text(GOOD.format(name="open_dome"))
+    (directory / "weather.yaml").write_text(
+        GOOD.format(name="close_on_dew") + GOOD.format(name="close_on_rain")
+    )
+    supervisor.__start__()
+    running = list(supervisor.engine.items)
+    assert supervisor.recorder.messages == []
+
+    # a name of a later file, repeated in an earlier one
+    (directory / "open_close.yaml").write_text(
+        GOOD.format(name="open_dome") + GOOD.format(name="close_on_dew")
+    )
+    answer = supervisor.reload_checklist()
+
+    assert supervisor.engine.items == running
+    assert not supervisor.engine.manual_only
+    [failure] = supervisor.recorder.messages
+    assert failure == answer
+    assert failure.startswith("checklist reload FAILED, keeping the running checklist")
+    assert "weather.yaml: duplicate item 'close_on_dew'" in failure
+
+
+def test_an_item_never_leaves_with_a_failed_file(supervisor, tmp_path):
+    directory = tmp_path / "checklist"
+    (directory / "a.yaml").write_text(GOOD.format(name="x") + GOOD.format(name="y"))
+    (directory / "b.yaml").write_text(GOOD.format(name="z"))
+    supervisor.__start__()
+    assert supervisor.items() == ["x", "y", "z"]
+
+    # y moves to b.yaml, and b.yaml has an error
+    (directory / "a.yaml").write_text(GOOD.format(name="x"))
+    (directory / "b.yaml").write_text(GOOD.format(name="y") + BAD_DURATION)
+    supervisor.reload_checklist()
+    assert supervisor.items() == ["x", "y", "z"]
+
+    # b.yaml is renamed, and the new file has an error
+    (directory / "b.yaml").unlink()
+    (directory / "c.yaml").write_text(GOOD.format(name="y") + BAD_DURATION)
+    supervisor.reload_checklist()
+    assert supervisor.items() == ["x", "y", "z"]
+
+
+def test_a_failed_start_keeps_the_stored_status(make_supervisor, tmp_path):
+    directory = tmp_path / "checklist"
+    (directory / "close.yaml").write_text(AFTER_SUNRISE.format(name="close_at_sunrise"))
+    (directory / "other.yaml").write_text(GOOD.format(name="other"))
+    first = make_supervisor()
+    first.__start__()
+    first.engine.run_cycle()
+    assert first.recorder.messages == ["close_at_sunrise ran"]
+    first.__stop__()
+
+    # restart with an error in the file of the item that ran
+    (directory / "close.yaml").write_text(
+        AFTER_SUNRISE.format(name="close_at_sunrise") + BAD_DURATION
+    )
+    second = make_supervisor()
+    second.__start__()
+    assert second.store.item_status("close_at_sunrise") is True
+
+    (directory / "close.yaml").write_text(AFTER_SUNRISE.format(name="close_at_sunrise"))
+    assert second.reload_checklist().startswith("checklist loaded")
+    second.engine.run_cycle()
+    assert "close_at_sunrise ran" not in second.recorder.messages
+
+
+def test_two_reloads_at_the_same_time_load_in_turn(supervisor, tmp_path, monkeypatch):
+    directory = tmp_path / "checklist"
+    (directory / "a.yaml").write_text(GOOD.format(name="old"))
+    supervisor.__start__()
+
+    real_load_directory = checklist.load_directory
+    first_read = threading.Event()
+    release_first = threading.Event()
+
+    def load_directory(path):
+        loaded = real_load_directory(path)
+        if not first_read.is_set():
+            first_read.set()
+            release_first.wait(timeout=5)
+        return loaded
+
+    monkeypatch.setattr(checklist, "load_directory", load_directory)
+    first = threading.Thread(target=supervisor.reload_checklist)
+    first.start()
+    assert first_read.wait(timeout=5)
+
+    # the first reload read the old file, the second one starts after the edit
+    (directory / "a.yaml").write_text(GOOD.format(name="new"))
+    second = threading.Thread(target=supervisor.reload_checklist)
+    second.start()
+    second.join(timeout=0.5)
+    release_first.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert supervisor.items() == ["new"]
+
+
+def test_a_missing_directory_is_broadcast(supervisor, tmp_path):
+    supervisor["checklist_dir"] = str(tmp_path / "not-there")
+
+    supervisor.__start__()
+
+    assert supervisor.items() == []
+    [failure] = supervisor.recorder.messages
+    assert "does not exist" in failure
+
+
+def test_start_survives_two_keys_with_one_name(supervisor, tmp_path):
+    directory = tmp_path / "checklist"
+    (directory / "a.yaml").write_text(GOOD.format(name="a"))
+    (directory / "b.yaml").write_text(GOOD.format(name="1") + GOOD.format(name='"1"'))
+
+    supervisor.__start__()
+
+    [failure] = supervisor.recorder.messages
+    assert "b.yaml: duplicate item '1'" in failure

@@ -3,9 +3,22 @@ Checklist configuration reference
 
 Checklist files are YAML documents in the supervisor's ``checklist_dir``
 (default ``~/.chimera/supervisor``). Every ``*.yaml`` file in the directory
-is loaded; item names must be unique across all files. Files are validated
-as a whole — a file with any error is rejected entirely and reported, never
-half-loaded.
+is loaded; item names must be unique across all files and inside each file.
+A load is all or nothing:
+
+- A file fails when it has any error. A file that repeats an item name of a
+  file before it (in name order) fails too, and so does a file in which two
+  keys give the same item name (such as ``1:`` and ``"1":``).
+- On reload, when any file fails, the whole running checklist keeps running
+  unchanged.
+- At start, when any file fails, the supervisor runs no automatic item until
+  a reload loads every file. The manual items of the files that loaded can
+  still run by name, and the event hooks still run.
+- Each failure is broadcast to the operators, with the file name and the
+  error, and the answer to ``reload`` lists it.
+- A failed load keeps the stored status and ``for:`` timers of every item.
+
+The Telegram bot starts after the checklist is loaded.
 
 File shape
 ----------
