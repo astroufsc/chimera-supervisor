@@ -251,6 +251,8 @@ class FakeStartStop(Faults):
 
     def __init__(self):
         self.calls: list[str] = []
+        #: what abort() answers: whether a program was running
+        self.program_running = True
 
     def start(self):
         self.calls.append("start")
@@ -260,6 +262,10 @@ class FakeStartStop(Faults):
 
     def wake(self):
         self.calls.append("wake")
+
+    def abort(self, reason):
+        self.calls.append(f"abort:{reason}")
+        return self.program_running
 
 
 def make_context(**overrides) -> Context:

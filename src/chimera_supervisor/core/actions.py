@@ -1033,9 +1033,13 @@ class SchedulerAction(Action):
 
 @dataclass(frozen=True)
 class RobObsAction(Action):
+    """``do:`` start | stop | wake | abort (with ``reason:``, the text robobs
+    records for the program it stops)."""
+
     kind: ClassVar[str] = "robobs"
 
-    do: str  # "start" | "stop" | "wake"
+    do: str  # "start" | "stop" | "wake" | "abort"
+    reason: str | None = None
 
     @classmethod
     def _from_config(cls, cfg: dict, source: str) -> "RobObsAction":
@@ -1043,20 +1047,36 @@ class RobObsAction(Action):
             cfg,
             kind="action: robobs",
             source=source,
-            allowed={"action", "do"},
+            allowed={"action", "do", "reason"},
             required={"do"},
         )
         do = as_choice(
             cfg["do"],
-            {"start", "stop", "wake"},
+            {"start", "stop", "wake", "abort"},
             kind="action: robobs",
             key="do",
             source=source,
         )
-        return cls(do=do)
+        reason = None
+        if do == "abort":
+            if "reason" not in cfg:
+                raise ConfigError(
+                    "action: robobs: do: abort requires 'reason:'", source=source
+                )
+            reason = as_str(
+                cfg["reason"], kind="action: robobs", key="reason", source=source
+            )
+        elif "reason" in cfg:
+            raise ConfigError(
+                "action: robobs: 'reason:' only valid with do: abort", source=source
+            )
+        return cls(do=do, reason=reason)
 
     def to_config(self) -> dict:
-        return {"action": self.kind, "do": self.do}
+        out: dict = {"action": self.kind, "do": self.do}
+        if self.reason is not None:
+            out["reason"] = self.reason
+        return out
 
     def execute(self, ctx: Context) -> None:
         controllers = [robobs for robobs in ctx.robobs if robobs is not None]
@@ -1106,6 +1126,15 @@ class RobObsAction(Action):
                     # the stranded-"operating" bug.
                     raise ActionError(f"could not stop robobs: {e}") from e
                 ctx.flags.set_flag("robobs", Flag.READY)
+            elif self.do == "abort":
+                try:
+                    aborted = robobs.abort(self.reason)
+                except Exception as e:
+                    raise ActionError(f"could not abort the robobs program: {e}") from e
+                if aborted:
+                    _broadcast(ctx, f"Robobs aborted its program: {self.reason}")
+                else:
+                    _broadcast(ctx, "Robobs had no program to abort.")
             else:
                 try:
                     robobs.wake()
