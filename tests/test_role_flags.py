@@ -164,7 +164,7 @@ def test_the_site_flag_condition_passes_in_a_new_database():
         {"action": "scheduler", "do": "stop"},
         {"action": "robobs", "do": "start"},
         {"action": "robobs", "do": "stop"},
-        {"action": "stop_all"},
+        {"action": "camera", "do": "abort_exposure"},
     ],
 )
 def test_the_actions_write_no_flag(cfg):

@@ -13,6 +13,7 @@ from chimera_supervisor.core.rules import Reason
 
 RECOMMENDED = """
 safety:
+  stop: stop_observing
   humidity: {close_above: 98, reopen_below: 97, reopen_after: 15m}
   wind:     {close_above: 16, reopen_below: 13, reopen_after: 1h}
   rain:     {close_when: raining, reopen_after: 30m}
@@ -27,9 +28,32 @@ ITEM = """
         do: park
 """
 
+#: the stop group of RECOMMENDED, in a file with the ``checklist:`` wrapper
+GROUP = """
+  stop_observing:
+    menu: false
+    responses:
+      - action: robobs
+        do: stop
+"""
+
+#: the same, in a file without the wrapper
+STOP_OBSERVING = """
+stop_observing:
+  menu: false
+  responses:
+    - action: robobs
+      do: stop
+"""
+
 
 def section(text: str) -> rules.Rules:
-    return rules.parse_section(yaml.safe_load(text)["safety"], "test")
+    """The section of ``text``.  A section that names no stop group names
+    ``stop_observing``."""
+    cfg = yaml.safe_load(text)["safety"]
+    if isinstance(cfg, dict):
+        cfg.setdefault("stop", "stop_observing")
+    return rules.parse_section(cfg, "test")
 
 
 def test_the_recommended_section():
@@ -49,6 +73,7 @@ def test_the_recommended_section():
         ),
     )
     assert parsed.source == "test"
+    assert (parsed.stop, parsed.close) == ("stop_observing", None)
     assert [(r.quantity, r.unsafe) for r in parsed.reasons] == [
         ("humidity", "above"),
         ("wind_speed", "above"),
@@ -105,18 +130,23 @@ def test_the_section_must_be_a_mapping():
 
 
 def test_the_section_is_not_an_item_without_the_wrapper():
-    doc = yaml.safe_load(RECOMMENDED + "park:\n  responses:\n    - action: stop_all\n")
-    assert [item.name for item in checklist.parse_document(doc, "t")] == ["park"]
+    doc = yaml.safe_load(RECOMMENDED + STOP_OBSERVING)
+    assert [item.name for item in checklist.parse_document(doc, "t")] == [
+        "stop_observing"
+    ]
     assert len(rules.read_section(doc, "t").reasons) == 5
 
 
 def test_an_item_keeps_its_safety_key(tmp_path):
     (tmp_path / "a.yaml").write_text(
         "checklist:\n  safety:\n    safety: true\n    responses:\n"
-        "      - action: stop_all\n" + RECOMMENDED
+        "      - action: notify\n        message: x\n" + GROUP + RECOMMENDED
     )
     loaded = checklist.load_directory(tmp_path)
-    assert [(item.name, item.safety) for item in loaded.items] == [("safety", True)]
+    assert [(item.name, item.safety) for item in loaded.items] == [
+        ("safety", True),
+        ("stop_observing", False),
+    ]
     assert loaded.rules.source == str(tmp_path / "a.yaml")
 
 
@@ -126,23 +156,26 @@ def test_a_directory_without_the_section(tmp_path):
 
 
 def test_only_one_file_may_have_the_section(tmp_path):
-    (tmp_path / "a.yaml").write_text(RECOMMENDED)
-    (tmp_path / "b.yaml").write_text("safety:\n  sun: {close_above: 0}\n")
+    (tmp_path / "a.yaml").write_text(RECOMMENDED + STOP_OBSERVING)
+    (tmp_path / "b.yaml").write_text("safety:\n  stop: x\n  sun: {close_above: 0}\n")
     with pytest.raises(ConfigError, match="second 'safety' section .*a.yaml"):
         checklist.load_directory(tmp_path)
 
 
 def test_validate_reports_the_section(tmp_path, capsys):
-    (tmp_path / "a.yaml").write_text("checklist:" + ITEM + RECOMMENDED)
+    (tmp_path / "a.yaml").write_text("checklist:" + ITEM + GROUP + RECOMMENDED)
     assert cli.main(["validate", str(tmp_path)]) == 0
-    assert "1 item(s), 0 safety, safety section of 5 reason(s)" in (
-        capsys.readouterr().out
-    )
+    out = capsys.readouterr().out
+    assert "2 item(s), 0 safety, safety section of 5 reason(s)" in out
+    assert (
+        "      group stop_observing, called by: the safety section's stop\n"
+        "        {action: robobs, do: stop}\n"
+    ) in out
 
 
 def test_validate_refuses_a_second_section(tmp_path, capsys):
-    (tmp_path / "a.yaml").write_text(RECOMMENDED)
-    (tmp_path / "b.yaml").write_text("safety:\n  sun: {close_above: 0}\n")
+    (tmp_path / "a.yaml").write_text(RECOMMENDED + STOP_OBSERVING)
+    (tmp_path / "b.yaml").write_text("safety:\n  stop: x\n  sun: {close_above: 0}\n")
     assert cli.main(["validate", str(tmp_path)]) == 1
     assert "only one file of a directory may have a 'safety' section" in (
         capsys.readouterr().out
@@ -153,7 +186,7 @@ def test_validate_takes_one_section_in_each_directory(tmp_path, capsys):
     # a site checklist and its copy for a simulation, in one call
     for name in ("checklist", "checklist-sim"):
         (tmp_path / name).mkdir()
-        (tmp_path / name / "a.yaml").write_text(RECOMMENDED)
+        (tmp_path / name / "a.yaml").write_text(RECOMMENDED + STOP_OBSERVING)
     paths = [str(tmp_path / name / "a.yaml") for name in ("checklist", "checklist-sim")]
     assert cli.main(["validate", *paths]) == 0
     assert "FAIL" not in capsys.readouterr().out
@@ -161,14 +194,16 @@ def test_validate_takes_one_section_in_each_directory(tmp_path, capsys):
 
 def test_validate_reports_a_bad_section(tmp_path, capsys):
     (tmp_path / "a.yaml").write_text(
-        "safety:\n  wind: {close_above: 16, reopen_below: 20}\n"
+        "safety:\n  stop: x\n  wind: {close_above: 16, reopen_below: 20}\n"
     )
     assert cli.main(["validate", str(tmp_path)]) == 1
     assert "reopen_below (20) must be below close_above (16)" in capsys.readouterr().out
 
 
-OPEN = """
+OPEN = (
+    """
 safety:
+  stop: stop_observing
   sun: {close_above: 0}
   open:
     procedure: open_dome_at_sunset
@@ -181,6 +216,8 @@ open_dome_at_sunset:
     - action: dome
       do: open_slit
 """
+    + STOP_OBSERVING
+)
 
 
 def test_the_open_key():
@@ -194,7 +231,8 @@ def test_the_open_key():
         {"condition": "robobs", "running": False}
     ]
     assert [item.name for item in checklist.parse_document(doc, "t")] == [
-        "open_dome_at_sunset"
+        "open_dome_at_sunset",
+        "stop_observing",
     ]
 
 
@@ -236,3 +274,48 @@ def test_the_open_procedure_must_be_an_item(tmp_path):
     (tmp_path / "a.yaml").write_text(OPEN.replace("procedure: open_", "procedure: x_"))
     with pytest.raises(ConfigError, match="no item named 'x_dome_at_sunset'"):
         checklist.load_directory(tmp_path)
+
+
+def test_the_stop_and_close_groups():
+    parsed = section("safety:\n  stop: halt\n  close: shut\n  sun: {close_above: 0}\n")
+    assert (parsed.stop, parsed.close) == ("halt", "shut")
+    assert [reason.name for reason in parsed.reasons] == ["sun"]
+
+
+def test_the_section_names_its_stop_group():
+    with pytest.raises(ConfigError, match="missing 'stop:', the group that stops"):
+        rules.parse_section({"sun": {"close_above": 0}}, "t")
+
+
+@pytest.mark.parametrize(
+    ("section_text", "items", "match"),
+    [
+        ("  stop: halt\n", STOP_OBSERVING, "safety: stop: no item named 'halt'"),
+        (
+            "  stop: stop_observing\n  close: shut\n",
+            STOP_OBSERVING,
+            "safety: close: no item named 'shut'",
+        ),
+        (
+            "  stop: stop_observing\n  close: park\n",
+            STOP_OBSERVING
+            + "park:\n  conditions:\n    - condition: dome\n      slit: open\n"
+            "  responses:\n    - action: telescope\n      do: park\n",
+            "safety: close: 'park' has conditions; a group has none",
+        ),
+        (
+            "  stop: halt\n",
+            STOP_OBSERVING + "halt:\n  responses:\n    - action: procedure\n"
+            "      item: stop_observing\n",
+            "safety: stop: 'halt' calls the group 'stop_observing'",
+        ),
+    ],
+)
+def test_the_groups_of_the_section_must_be_groups(
+    tmp_path, capsys, section_text, items, match
+):
+    (tmp_path / "a.yaml").write_text("safety:\n" + section_text + items)
+    with pytest.raises(ConfigError, match=match):
+        checklist.load_directory(tmp_path)
+    assert cli.main(["validate", str(tmp_path)]) == 1
+    assert match in capsys.readouterr().out

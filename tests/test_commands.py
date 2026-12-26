@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from chimera_supervisor.core.actions import DomeAction, StopAllAction, TelescopeAction
+from chimera_supervisor.core.actions import DomeAction, TelescopeAction
 from chimera_supervisor.core.commands import CommandLock
 from chimera_supervisor.core.exceptions import ActionError
 
@@ -98,14 +98,14 @@ def test_a_close_goes_anyway_after_the_timeout_and_other_commands_fail(
     ) in [record.getMessage() for record in caplog.records]
 
 
-def test_stop_all_stops_the_tracking_under_the_lock(slow_dome):
+def test_the_tracking_stops_under_the_lock(slow_dome):
     dome, ctx = slow_dome
     telescope = ctx.telescopes[0]
     telescope.tracking = True
     start(DomeAction("open_slit").execute, ctx)
     assert dome.moving.wait(3)
 
-    stopping = start(StopAllAction().execute, ctx)
+    stopping = start(TelescopeAction("stop_tracking").execute, ctx)
     assert waits(stopping)
     assert "stop_tracking" not in telescope.calls
 

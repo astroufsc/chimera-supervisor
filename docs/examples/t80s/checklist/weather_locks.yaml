@@ -3,6 +3,19 @@
 # manager_transpUnlock.yaml and manager_unlockdew.yaml.
 # The several physical fans collapse into /FakeFan/fake.
 checklist:
+  stop_observing:
+    # the response group that each legacy StopAll becomes (robobs stop
+    # dropped); the items of every file call it
+    description: Stop the scheduler, the tracking and the exposure
+    menu: false
+    responses:
+      - action: scheduler
+        do: stop
+      - action: telescope
+        do: stop_tracking
+      - action: camera
+        do: abort_exposure
+
   close_on_humidity:
     # lockall CloseOnHumidity
     description: Humidity above 85% -> close everything, lock dome (key humidity)
@@ -16,7 +29,8 @@ checklist:
       - action: fan
         do: switch_off
         fan: /FakeFan/fake
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: telescope
         do: close_cover
       - action: dome
@@ -38,7 +52,8 @@ checklist:
       - action: fan
         do: switch_off
         fan: /FakeFan/fake
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: telescope
         do: close_cover
       - action: dome
@@ -60,7 +75,8 @@ checklist:
       - action: fan
         do: switch_off
         fan: /FakeFan/fake
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: telescope
         do: close_cover
       - action: dome
@@ -84,7 +100,8 @@ checklist:
       - action: fan
         do: switch_off
         fan: /FakeFan/fake
-      - action: stop_all
+      - action: procedure
+        item: stop_observing
       - action: telescope
         do: close_cover
       - action: dome

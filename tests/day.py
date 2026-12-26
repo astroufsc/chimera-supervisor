@@ -19,8 +19,10 @@ few rules that the real controller and instruments supply:
 - the weather is fine all day, and every station has fresh data;
 - a queue loaded with ``configure_scheduler`` keeps the scheduler busy for
   :data:`QUEUE_TIME`; robobs keeps it busy while robobs is on, and a stop
-  of either makes it idle at once.  The scheduler reports ``BUSY`` or
-  ``IDLE`` and robobs reports whether it runs;
+  of either makes it idle at once.  The scheduler reports ``BUSY``, or
+  ``OFF`` when it is idle as the core scheduler does once it finds nothing
+  to run, and robobs reports whether it runs;
+- the camera does not expose;
 - ``run_script`` and the file reading of ``configure_scheduler`` are stubs
   that succeed, and photos and messages go to a ``RecordingNotifier``.
 
@@ -47,6 +49,7 @@ from chimera_supervisor.notification import RecordingNotifier
 from chimera_supervisor.persistence.state import StateStore
 
 from .fakes import (
+    FakeCamera,
     FakeDome,
     FakeStartStop,
     FakeSwitch,
@@ -219,7 +222,7 @@ class DayScheduler(FakeStartStop):
         self.busy = False
 
     def state(self):
-        return "BUSY" if self.busy else "IDLE"
+        return "BUSY" if self.busy else "OFF"
 
     def start(self):
         super().start()
@@ -249,6 +252,7 @@ class Observatory:
         self.site = EphemSite(self.spec, self.start)
         self.dome = FakeDome()
         self.telescope = FakeTelescope()
+        self.camera = FakeCamera()
         # a mirror that kept the day's heat
         self.telescope.sensors = [("TM1", 14.0), ("FrontRing", 12.0)]
         self.stations = [
@@ -262,6 +266,7 @@ class Observatory:
         self.instruments: dict[str, Any] = {
             "/Site/0": self.site,
             "/Telescope/0": self.telescope,
+            "/Camera/0": self.camera,
             "/Dome/0": self.dome,
             "/Scheduler/0": self.scheduler,
             "/RobObs/0": self.robobs,
@@ -272,6 +277,7 @@ class Observatory:
         self.locations = {
             "site": ["/Site/0"],
             "telescope": ["/Telescope/0"],
+            "camera": ["/Camera/0"],
             "dome": ["/Dome/0"],
             "scheduler": ["/Scheduler/0"],
             "robobs": ["/RobObs/0"],
