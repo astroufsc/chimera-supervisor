@@ -208,8 +208,9 @@ Actions
       timeout: 120s
 
 ``notify`` and ``send_photo`` never wait for Telegram: they queue the message
-and the checklist goes on. The photo is read when the queue sends it. A
-message that goes out more than a minute after it was queued, for example
+and the checklist goes on. ``send_photo`` reads a local file when it queues
+the photo, so the photo shows the file as it was when the item ran. It
+fetches a URL when the queue sends the photo. A message that goes out more than a minute after it was queued, for example
 after Telegram was out of reach, ends with its queue time, such as
 ``(queued 21:04 UTC)``.
 

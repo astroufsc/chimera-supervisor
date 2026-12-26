@@ -478,3 +478,22 @@ def test_a_late_message_shows_when_it_was_queued(make_notifier, monkeypatch, tmp
         "(queued 21:04 UTC)",
         "Closing dome slit...",
     ]
+
+
+def test_a_local_photo_is_read_when_it_is_queued(make_notifier, tmp_path):
+    photo = tmp_path / "snapshot.jpg"
+    app = FakeApplication()
+    notifier = make_notifier(app)
+
+    # a checklist that writes each snapshot to the same file
+    photo.write_bytes(b"OLD")
+    notifier.broadcast_photo(str(photo), "old")
+    photo.write_bytes(b"NEW")
+    notifier.broadcast_photo(f"file://{photo}", "new")
+    notifier.start()
+
+    assert wait_for(lambda: len(app.bot.sent) == 2 * len(CHATS))
+    assert [entry[2:] for entry in app.bot.sent[:: len(CHATS)]] == [
+        (b"OLD", "old"),
+        (b"NEW", "new"),
+    ]

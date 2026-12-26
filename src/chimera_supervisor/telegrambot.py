@@ -62,10 +62,13 @@ def _utcnow() -> datetime.datetime:
 
 @dataclasses.dataclass(frozen=True)
 class _Outgoing:
-    """A queued broadcast: a text, or a photo with the text as its caption."""
+    """A queued broadcast: a text, or a photo with the text as its caption.
+
+    The photo is the content of a local file, read when it was queued, or a
+    URL that the sender fetches."""
 
     text: str
-    photo: str | None
+    photo: bytes | str | None
     queued: datetime.datetime
 
 
@@ -269,11 +272,33 @@ class TelegramNotifier:
 
     def broadcast_photo(self, url: str, message: str = "") -> None:
         """Queue a photo (a URL or a local path) with ``message`` as its
-        caption, and return immediately, like :meth:`broadcast`.  The photo
-        is read when it is sent."""
-        self._enqueue(str(message), str(url))
+        caption, and return immediately, like :meth:`broadcast`.
 
-    def _enqueue(self, text: str, photo: str | None = None) -> None:
+        A local file is read here, so that the photo shows the file as it
+        is now, also when the file is written again before the queue sends
+        it.  A URL is fetched when the photo is sent.
+        """
+        url, message = str(url), str(message)
+        if urllib.parse.urlparse(url).scheme not in ("", "file"):
+            self._enqueue(message, url)
+            return
+        try:
+            photo = self._read_photo(url)
+        except FileNotFoundError:
+            # a plot that has not been rendered yet is routine, not a fault:
+            # `make_queue` sends last night's plan first, and on a night with
+            # no history that file does not exist. Fall back to the text.
+            self.log.info("photo %s does not exist (yet); sending text only", url)
+            if message:
+                self._enqueue(message)
+            return
+        except Exception:
+            self.log.exception("could not read photo %s", url)
+            self._enqueue(f"Could not fetch photo from {url}\n{message}")
+            return
+        self._enqueue(message, photo)
+
+    def _enqueue(self, text: str, photo: bytes | str | None = None) -> None:
         outgoing = _Outgoing(text, photo, queued=_utcnow())
         try:
             self._outbox.put_nowait(outgoing)
@@ -337,33 +362,25 @@ class TelegramNotifier:
                 self.log.exception("could not send to %s", chat_id)
                 return
 
-    def _send_photo(self, url: str, message: str) -> None:
-        # observatory cameras live on the local network, so fetch the image
-        # here and upload the bytes (Telegram's servers can't reach the URL).
-        # The text sent instead of a photo goes out from here, not through
-        # the queue, so that it keeps the place of the photo.
-        try:
-            payload = self._fetch_photo(str(url))
-        except FileNotFoundError:
-            # a plot that has not been rendered yet is routine, not a fault:
-            # `make_queue` sends last night's plan first, and on a night with
-            # no history that file does not exist - send_photo raised, the
-            # item's on_error aborted, and the plan was built but never
-            # announced (2026-07-22). Fall back to the text.
-            self.log.info("photo %s does not exist (yet); sending text only", url)
-            if message:
-                self._send_text(message)
-            return
-        except Exception:
-            self.log.exception("could not fetch photo from %s", url)
-            self._send_text(f"Could not fetch photo from {url}\n{message}")
-            return
+    def _send_photo(self, photo: bytes | str, message: str) -> None:
+        if isinstance(photo, str):
+            # observatory cameras live on the local network, so fetch the
+            # image here and upload the bytes (Telegram's servers can't reach
+            # the URL).  The text sent instead of a photo goes out from here,
+            # not through the queue, so that it keeps the place of the photo.
+            url = photo
+            try:
+                photo = self._fetch_photo(url)
+            except Exception:
+                self.log.exception("could not fetch photo from %s", url)
+                self._send_text(f"Could not fetch photo from {url}\n{message}")
+                return
         for chat_id in self._broadcast_ids:
             self._send(
                 "send_photo",
                 chat_id,
                 timeout=60,
-                photo=payload,
+                photo=photo,
                 caption=message or None,
             )
 
@@ -383,19 +400,19 @@ class TelegramNotifier:
             for address in addresses
         )
 
-    def _fetch_photo(self, url: str) -> bytes:
-        """Read a photo from disk or fetch it over HTTP(S).
-
-        Local paths (absolute, relative or ``file://``) are read directly:
-        urlopen rejects a bare path for lacking a scheme, which is what the
-        locally rendered plots always are.
-        """
+    @staticmethod
+    def _read_photo(url: str) -> bytes:
+        """Read a local photo: an absolute or relative path, or a ``file://``
+        URL.  urlopen rejects a bare path for lacking a scheme, which is
+        what the locally rendered plots always are."""
         parsed = urllib.parse.urlparse(url)
-        if parsed.scheme in ("", "file"):
-            path = urllib.request.url2pathname(parsed.path) if parsed.scheme else url
-            with open(path, "rb") as fp:
-                return fp.read()
+        path = urllib.request.url2pathname(parsed.path) if parsed.scheme else url
+        with open(path, "rb") as fp:
+            return fp.read()
 
+    def _fetch_photo(self, url: str) -> bytes:
+        """Fetch a photo over HTTP(S)."""
+        parsed = urllib.parse.urlparse(url)
         # Certificate verification is bypassed for hosts on the local network
         # (always) and for every host when verify_ssl is off (observatories
         # whose external self-signed feeds would otherwise fail). By default

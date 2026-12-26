@@ -259,7 +259,8 @@ supervisor logic:
 - `telegrambot.py::TelegramNotifier` — the only Telegram-specific file
   (python-telegram-bot ≥ 21, asyncio in a daemon thread). `broadcast` and
   `broadcast_photo` only queue and return at once; a sender thread delivers
-  the queue while the bot runs, and reads each photo when it sends it. A
+  the queue while the bot runs. `broadcast_photo` reads a local file when it
+  queues the photo, and the sender fetches a URL when it sends it. A
   message that goes out more than a minute after it was queued shows its
   queue time, such as "(queued 21:04 UTC)". When Telegram refuses a message with 429 (flood control), the sender waits as
   long as Telegram asks and sends the same message again. When
