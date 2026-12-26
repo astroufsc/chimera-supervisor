@@ -63,6 +63,22 @@ def test_an_impossible_date_is_a_config_error_with_the_file_name(tmp_path):
         checklist.load_file(path)
 
 
+def test_validate_reports_an_impossible_date_as_a_failed_file(tmp_path, capsys):
+    from chimera_supervisor.cli.supervisor import main
+
+    (tmp_path / "dates.yaml").write_text(
+        "x:\n  description: 2026-02-30\n  responses:\n    - action: stop_all\n"
+    )
+    (tmp_path / "good.yaml").write_text(GOOD.format(name="y"))
+
+    assert main(["validate", str(tmp_path)]) == 1
+
+    out = capsys.readouterr().out
+    assert f"FAIL  {tmp_path / 'dates.yaml'}: " in out
+    assert "day is out of range" in out
+    assert f"OK    {tmp_path / 'good.yaml'}: 1 item(s)" in out
+
+
 def test_two_keys_with_one_name_are_an_error_of_their_file(tmp_path):
     # the keys 1 and "1" are two keys in YAML, and both give the item name "1"
     (tmp_path / "a.yaml").write_text(GOOD.format(name="a"))
