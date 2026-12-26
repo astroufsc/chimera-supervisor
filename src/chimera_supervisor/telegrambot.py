@@ -47,6 +47,9 @@ _MAX_RESTART_DELAY = 300.0
 #: delivers the commands that were sent meanwhile
 _MAX_COMMAND_AGE = datetime.timedelta(minutes=2)
 
+#: the name that python-telegram-bot gives the task that polls Telegram
+_POLLING_TASK = "Updater:start_polling:polling_task"
+
 
 def _utcnow() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
@@ -84,17 +87,8 @@ class TelegramNotifier:
         )
         self._pending: dict[str, _PendingQuestion] = {}
 
-        self._app = telegram.ext.Application.builder().token(token).build()
-        for name in _COMMANDS:
-            self._app.add_handler(
-                telegram.ext.CommandHandler(name, self._make_command_handler(name))
-            )
-        self._app.add_handler(telegram.ext.CallbackQueryHandler(self._on_button))
-        # catch-all last: anything not matched above (/start, plain text) lands
-        # here so new users learn their id and how to request access.
-        self._app.add_handler(
-            telegram.ext.MessageHandler(telegram.ext.filters.ALL, self._on_message)
-        )
+        self._token = token
+        self._app = self._build_app()
 
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
@@ -114,6 +108,20 @@ class TelegramNotifier:
     # lifecycle
     # ------------------------------------------------------------------
 
+    def _build_app(self) -> telegram.ext.Application:
+        app = telegram.ext.Application.builder().token(self._token).build()
+        for name in _COMMANDS:
+            app.add_handler(
+                telegram.ext.CommandHandler(name, self._make_command_handler(name))
+            )
+        app.add_handler(telegram.ext.CallbackQueryHandler(self._on_button))
+        # catch-all last: anything not matched above (/start, plain text) lands
+        # here so new users learn their id and how to request access.
+        app.add_handler(
+            telegram.ext.MessageHandler(telegram.ext.filters.ALL, self._on_message)
+        )
+        return app
+
     def start(self) -> None:
         self._thread.start()
         self._sender.start()
@@ -121,24 +129,24 @@ class TelegramNotifier:
     def _run_loop(self) -> None:
         """Run the bot until :meth:`stop`; restart it after a failure.
 
-        A failed start (Telegram does not answer) or a crash tears the bot
-        down and starts it again after a delay that doubles with each
-        failure in a row.  Only the first failure of a row is logged as an
-        error, so an outage does not flood the log.
+        A failed start (Telegram does not answer) or the end of polling
+        tears the bot down and starts a new one after a delay that doubles
+        with each failure in a row.  Only the first failure of a row is
+        logged as an error, so an outage does not flood the log.
         """
         asyncio.set_event_loop(self._loop)
         delay = _RESTART_DELAY
         failures = 0
         while not self._stopping.is_set():
             try:
-                self._loop.run_until_complete(self._startup())
+                polling = self._loop.run_until_complete(self._startup())
                 if failures:
                     self.log.info(
                         "telegram bot started after %d failed attempt(s)", failures
                     )
                 failures, delay = 0, _RESTART_DELAY
                 self._running.set()
-                self._loop.run_forever()  # until stop() stops the loop
+                self._serve(polling)
             except Exception:
                 if not self._stopping.is_set():
                     failures += 1
@@ -161,16 +169,49 @@ class TelegramNotifier:
             if failures:
                 self._stopping.wait(delay)
                 delay = min(2 * delay, _MAX_RESTART_DELAY)
+                # python-telegram-bot cannot poll again with an application
+                # whose polling task ended in an error, so start a new one
+                self._app = self._build_app()
 
-    async def _startup(self) -> None:
+    async def _startup(self) -> asyncio.Task:
+        """Start the bot and return the task that polls Telegram."""
         await self._app.initialize()
         await self._app.updater.start_polling()
+        polling = next(
+            (task for task in asyncio.all_tasks() if task.get_name() == _POLLING_TASK),
+            None,
+        )
+        if polling is None:
+            raise RuntimeError(f"found no task {_POLLING_TASK!r} after start_polling()")
         await self._app.start()
         self.log.info(
             "telegram bot polling (broadcast: %s, listen: %s)",
             self._broadcast_ids,
             self._listen_ids,
         )
+        return polling
+
+    def _serve(self, polling: asyncio.Task) -> None:
+        """Run the bot loop until :meth:`stop` stops it or polling ends.
+
+        Polling runs in a task of its own, and an error that ends it (a 401
+        answer, for example) does not leave ``run_forever()``.  So the end of
+        the task stops the loop too, and raises as a failure of the bot.
+        """
+
+        def stop_loop(_task: asyncio.Task) -> None:
+            self._loop.stop()
+
+        polling.add_done_callback(stop_loop)
+        try:
+            self._loop.run_forever()
+        finally:
+            polling.remove_done_callback(stop_loop)
+        if self._stopping.is_set():
+            return
+        if polling.done() and not polling.cancelled() and polling.exception():
+            raise polling.exception()
+        raise RuntimeError("telegram polling stopped")
 
     async def _teardown(self) -> None:
         """Stop and shut down the bot, also after a partial start, so that

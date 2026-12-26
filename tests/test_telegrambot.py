@@ -43,12 +43,17 @@ class FakeBot:
 class FakeUpdater:
     def __init__(self):
         self.polling = False
+        self.task = None
 
     async def start_polling(self):
         self.polling = True
+        self.task = asyncio.create_task(
+            asyncio.Event().wait(), name=telegrambot._POLLING_TASK
+        )
 
     async def stop(self):
         self.polling = False
+        self.task.cancel()
 
 
 class FakeApplication:
@@ -202,6 +207,7 @@ def make_notifier():
         notifier = TelegramNotifier(**options)
         if app is not None:
             notifier._app = app
+            notifier._build_app = lambda: app
         made.append(notifier)
         return notifier
 
@@ -313,3 +319,32 @@ def test_a_command_sent_during_an_outage_does_not_run(make_notifier, bot_api):
     # a command sent a few seconds ago runs
     bot_api.updates = [command(2, "/run open_telescope", datetime.timedelta(seconds=5))]
     assert wait_for(lambda: supervisor.ran == ["open_telescope"])
+
+
+def test_the_bot_restarts_when_polling_dies_after_a_good_start(
+    make_notifier, bot_api, monkeypatch, caplog
+):
+    monkeypatch.setattr(telegrambot, "_RESTART_DELAY", 0.05)
+    supervisor = FakeSupervisor()
+    notifier = make_notifier(supervisor=supervisor)
+    with caplog.at_level(logging.DEBUG, logger="test.telegrambot"):
+        notifier.start()
+        assert wait_for(lambda: notifier._running.is_set() and bot_api.polls() > 3)
+
+        # Telegram answers 401 for a while: the polling task of
+        # python-telegram-bot ends, and the bot must start again
+        bot_api.status = 401
+        assert wait_for(lambda: not notifier._running.is_set()), "crash not seen"
+        assert wait_for(lambda: bot_api.calls.count("getMe") >= 3)
+        bot_api.status = 200
+
+        assert wait_for(notifier._running.is_set), "the bot did not start again"
+        # it polls again: a command sent now runs
+        bot_api.updates = [command(1, "/run open_telescope", datetime.timedelta())]
+        assert wait_for(lambda: supervisor.ran == ["open_telescope"])
+        notifier.broadcast("back")
+        assert wait_for(lambda: [t for _, t in bot_api.sent].count("back") == 2)
+
+    ours = [r for r in caplog.records if r.name == "test.telegrambot"]
+    assert len([r for r in ours if r.levelno >= logging.ERROR]) == 1
+    assert any("failed attempt(s)" in r.getMessage() for r in ours)

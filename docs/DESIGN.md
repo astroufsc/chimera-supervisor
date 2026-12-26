@@ -260,9 +260,9 @@ supervisor logic:
   (python-telegram-bot ≥ 21, asyncio in a daemon thread). `broadcast` and
   `broadcast_photo` only queue and return at once; a sender thread delivers
   the queue while the bot runs, and reads each photo when it sends it. When
-  the bot fails to start or crashes, its thread starts it again after 5 s,
-  doubling with each failure in a row up to 5 min, and logs only the first
-  failure of a row as an error. A future
+  the bot fails to start, or its polling task ends, its thread starts a new
+  bot after 5 s, doubling with each failure in a row up to 5 min, and logs
+  only the first failure of a row as an error. A future
   `slackbot.py` implements the same two protocols (`Notifier` + command
   transport delegating to `OperatorCommands`) and plugs into the controller's
   `_setup_notifier()` unchanged.
