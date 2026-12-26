@@ -593,6 +593,96 @@ def test_a_stop_while_the_safety_loop_waits_for_its_lock_runs_no_cycle(
     assert cycles == []
 
 
+def record_evaluated(engine):
+    """Record the names of the items that ``engine`` evaluates, instead of
+    evaluating them."""
+    evaluated = []
+    engine.evaluate_item = lambda item: evaluated.append(item.name)
+    return evaluated
+
+
+def stop_just_before_the_cycle(supervisor, engine):
+    """Stop the checklist when ``engine.run_cycle()`` is called: after the
+    loop decided to run the cycle, before the cycle starts."""
+    run_cycle = engine.run_cycle
+
+    def stop_then_run_cycle():
+        supervisor.stop_checklist()
+        run_cycle()
+
+    engine.run_cycle = stop_then_run_cycle
+
+
+def test_a_stop_after_the_main_loop_decided_to_run_ends_the_cycle(observatory):
+    supervisor = observatory(SLOW_FANS, loops=False)
+    evaluated = record_evaluated(supervisor.engine)
+    stop_just_before_the_cycle(supervisor, supervisor.engine)
+    supervisor._trigger.set()
+
+    supervisor._main_cycle()
+
+    assert evaluated == []
+
+
+def test_a_stop_after_the_safety_loop_decided_to_run_ends_the_cycle(observatory):
+    supervisor = observatory(CLOSE_ON_RAIN, loops=False)
+    evaluated = record_evaluated(supervisor.safety_engine)
+    stop_just_before_the_cycle(supervisor, supervisor.safety_engine)
+
+    supervisor._safety_cycle()
+
+    assert evaluated == []
+
+
+def test_an_abort_while_the_checklist_runs_does_not_block_the_next_cycles(
+    observatory,
+):
+    supervisor = observatory(CLOSE_ON_RAIN + SLOW_FANS, loops=False)
+    main = record_evaluated(supervisor.engine)
+    safety = record_evaluated(supervisor.safety_engine)
+    supervisor.engine.abort()  # aborts that are not a stop
+    supervisor.safety_engine.abort()
+    supervisor._trigger.set()
+
+    supervisor._main_cycle()
+    supervisor._safety_cycle()
+
+    assert main == ["fans_on"]
+    assert safety == ["close_on_rain"]
+
+
+def test_responses_handed_off_before_a_stop_do_not_run_after_a_main_cycle(
+    observatory,
+):
+    document = (
+        CLOSE_ON_RAIN
+        + """
+    - action: send_photo
+      url: http://camera/dome.jpg
+"""
+    )
+    supervisor = observatory(document, loops=False)
+    rain_on_an_open_dome(observatory.instruments)
+    supervisor._trigger.set()
+
+    # the main loop waits for its lock, and meanwhile the safety loop hands
+    # the photo off and the checklist is stopped
+    lock = WatchedLock()
+    supervisor._cycle_lock = lock
+    with lock:
+        lock.waiting.clear()
+        thread = threading.Thread(target=supervisor._main_cycle)
+        thread.start()
+        assert lock.waiting.wait(3)
+        supervisor._safety_cycle()  # closes the slit and hands the photo off
+        supervisor.stop_checklist()
+    thread.join(3)
+    supervisor._run_jobs()
+
+    assert observatory.instruments["/Dome/0"].calls == ["close_slit"]
+    assert supervisor.notifier.photos == []
+
+
 def test_responses_handed_off_before_a_stop_do_not_run_after_it(observatory):
     document = (
         CLOSE_ON_RAIN

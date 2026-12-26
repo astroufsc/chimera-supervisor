@@ -179,8 +179,11 @@ class Engine:
 
     def run_cycle(self) -> None:
         """Take the snapshot, then evaluate every active automatic item once,
-        in :meth:`cycle_order`."""
-        self.must_stop.clear()
+        in :meth:`cycle_order`.
+
+        A set ``must_stop`` ends the cycle.  This method does not clear it:
+        the caller clears it before it decides to run a cycle, so a stop that
+        comes after that decision is kept."""
         try:
             self.take_snapshot()
         except Exception as e:
@@ -356,7 +359,7 @@ class Engine:
         ``stoppable`` is for the automatic path: ``must_stop`` is read before
         each response and before the hand-off, and when it is set the item
         ends with CheckAbortedError, so a stop ends the item that runs.  A
-        manual run does not read it: ``must_stop`` stays set while the
+        manual run does not read it: ``must_stop`` can stay set while the
         checklist is stopped, and a manual run must still work then."""
         if responses is None:
             responses = item.responses

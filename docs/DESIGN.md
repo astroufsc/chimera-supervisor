@@ -389,12 +389,17 @@ that takes long never delays a safety item.
 - Each loop logs when it starts and when it stops. An exception that
   escapes a cycle is logged, the first one of a series is broadcast, and
   the loop starts again after 10 s. `stop_checklist` pauses both loops.
-  Each loop tests that the checklist runs again after it takes its lock,
-  so a stop that comes while a loop waits for the lock runs no cycle. A
-  stop also ends the automatic item that runs: the engine reads
-  `must_stop` before each response and before the hand-off, also after an
-  `ask_operator` answer, and the main loop reads it before each response
-  that a safety item handed off. The item is not recorded as done, so
+  `stop_checklist` sets `_running` to False before it sets `must_stop`.
+  After a loop takes its lock, it clears the `must_stop` of its engine and
+  then tests `_running` again, and `run_cycle()` does not clear
+  `must_stop`. A stop that comes while a loop waits for the lock thus runs
+  no cycle, a stop that comes after the test ends the cycle, and an abort
+  while the checklist runs ends one cycle only. A stop also ends the
+  automatic item that runs: the engine reads `must_stop` before each
+  response and before the hand-off, also after an `ask_operator` answer,
+  and the main loop reads it before each response that a safety item
+  handed off. Handed-off responses that the main loop takes while the
+  checklist is stopped do not run. The item is not recorded as done, so
   after a start it runs again from its first response if its conditions
   still hold. `start_checklist` clears `must_stop`. A run by name
   (`/run`) does not read it, so it still works while the checklist is
