@@ -548,3 +548,35 @@ def test_a_question_waits_for_earlier_messages_only_up_to_a_limit(
     assert app.bot.sent == [("text", CHATS[0], "[waiting 1s] Open the dome?")]
     app.bot.photo_gate.set()
     asker.join(timeout=5)
+
+
+def with_credentials(url: str) -> str:
+    return url.replace("http://", "http://astro:s3cret%20word@")
+
+
+def test_a_photo_url_with_credentials_uses_basic_auth(make_notifier, camera):
+    camera.credentials = "astro:s3cret word"
+    app = FakeApplication()
+    notifier = make_notifier(app)
+    notifier.broadcast_photo(with_credentials(f"{camera.url}/cam.jpg?size=big"), "cam")
+    notifier.start()
+
+    assert wait_for(lambda: len(app.bot.sent) == len(CHATS))
+    assert app.bot.sent == [("photo", chat, b"camera jpeg", "cam") for chat in CHATS]
+    assert camera.requests[0][0] == "/cam.jpg?size=big"
+
+
+def test_a_failed_photo_url_shows_no_credentials(make_notifier, camera, caplog):
+    camera.credentials = "astro:s3cret word"
+    app = FakeApplication()
+    notifier = make_notifier(app)
+    url = with_credentials(f"{camera.url}/missing.jpg?session=abc123")
+    with caplog.at_level(logging.DEBUG, logger="test.telegrambot"):
+        notifier.broadcast_photo(url, "cam")
+        notifier.start()
+        assert wait_for(lambda: len(app.bot.sent) == len(CHATS))
+
+    text = f"Could not fetch photo from {camera.url}/missing.jpg\ncam"
+    assert app.bot.sent == [("text", chat, text) for chat in CHATS]
+    for secret in ("s3cret", "abc123"):
+        assert secret not in caplog.text

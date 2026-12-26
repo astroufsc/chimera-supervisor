@@ -210,7 +210,12 @@ Actions
 ``notify`` and ``send_photo`` never wait for Telegram: they queue the message
 and the checklist goes on. ``send_photo`` reads a local file when it queues
 the photo, so the photo shows the file as it was when the item ran. It
-fetches a URL when the queue sends the photo. A message that goes out more than a minute after it was queued, for example
+fetches a URL when the queue sends the photo. A URL can hold a user and a
+password, as in ``http://user:password@camera.lan/image.jpg``: the bot sends
+them to the camera in a basic ``Authorization`` header, and its texts and
+log lines show the URL without them and without the query string.
+
+A message that goes out more than a minute after it was queued, for example
 after Telegram was out of reach, ends with its queue time, such as
 ``(queued 21:04 UTC)``. ``ask_operator`` waits up to 30 s for the messages
 queued before it, so that the question comes after the photo or message

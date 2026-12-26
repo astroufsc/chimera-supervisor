@@ -14,6 +14,7 @@ thread so the rest of the supervisor stays synchronous.
 """
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import datetime
@@ -62,6 +63,14 @@ _POLLING_TASK = "Updater:start_polling:polling_task"
 
 def _utcnow() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
+
+
+def _public_url(url: str) -> str:
+    """``url`` without its user info and query string, which can hold
+    credentials: the form that texts and log lines show."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -299,13 +308,15 @@ class TelegramNotifier:
             # a plot that has not been rendered yet is routine, not a fault:
             # `make_queue` sends last night's plan first, and on a night with
             # no history that file does not exist. Fall back to the text.
-            self.log.info("photo %s does not exist (yet); sending text only", url)
+            self.log.info(
+                "photo %s does not exist (yet); sending text only", _public_url(url)
+            )
             if message:
                 self._enqueue(message)
             return
         except Exception:
-            self.log.exception("could not read photo %s", url)
-            self._enqueue(f"Could not fetch photo from {url}\n{message}")
+            self.log.exception("could not read photo %s", _public_url(url))
+            self._enqueue(f"Could not fetch photo from {_public_url(url)}\n{message}")
             return
         self._enqueue(message, photo)
 
@@ -397,8 +408,10 @@ class TelegramNotifier:
             try:
                 photo = self._fetch_photo(url)
             except Exception:
-                self.log.exception("could not fetch photo from %s", url)
-                self._send_text(f"Could not fetch photo from {url}\n{message}")
+                self.log.exception("could not fetch photo from %s", _public_url(url))
+                self._send_text(
+                    f"Could not fetch photo from {_public_url(url)}\n{message}"
+                )
                 return
         for chat_id in self._broadcast_ids:
             self._send(
@@ -436,8 +449,23 @@ class TelegramNotifier:
             return fp.read()
 
     def _fetch_photo(self, url: str) -> bytes:
-        """Fetch a photo over HTTP(S)."""
+        """Fetch a photo over HTTP(S).
+
+        urlopen() does not accept a user and password in the URL, so they
+        go in a basic Authorization header, which a redirect does not pass
+        on to another host.
+        """
         parsed = urllib.parse.urlparse(url)
+        request = urllib.request.Request(url)
+        if parsed.scheme in ("http", "https") and parsed.username is not None:
+            host = parsed.netloc.rpartition("@")[2]
+            request = urllib.request.Request(parsed._replace(netloc=host).geturl())
+            credentials = ":".join(
+                urllib.parse.unquote(part or "")
+                for part in (parsed.username, parsed.password)
+            )
+            token = base64.b64encode(credentials.encode()).decode("ascii")
+            request.add_unredirected_header("Authorization", f"Basic {token}")
         # Certificate verification is bypassed for hosts on the local network
         # (always) and for every host when verify_ssl is off (observatories
         # whose external self-signed feeds would otherwise fail). By default
@@ -453,7 +481,7 @@ class TelegramNotifier:
             self.log.debug("photo host %s: TLS not verified", parsed.hostname)
         else:
             context = None
-        with urllib.request.urlopen(url, timeout=30, context=context) as response:
+        with urllib.request.urlopen(request, timeout=30, context=context) as response:
             return response.read()
 
     def ask(self, question: str, timeout: datetime.timedelta) -> str:
