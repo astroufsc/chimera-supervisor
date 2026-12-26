@@ -14,7 +14,9 @@ thread so the rest of the supervisor stays synchronous.
 """
 
 import asyncio
+import base64
 import contextlib
+import dataclasses
 import datetime
 import ipaddress
 import logging
@@ -22,11 +24,13 @@ import queue
 import socket
 import ssl
 import threading
+import time
 import urllib.parse
 import urllib.request
 import uuid
 
 import telegram
+import telegram.error
 import telegram.ext
 
 from chimera_supervisor.operator import OperatorCommands, Reply, SupervisorPort
@@ -35,6 +39,53 @@ _COMMANDS = ("list", "run", "info", "lock", "unlock", "reload", "help")
 
 #: bound on queued operator broadcasts (drop-oldest beyond this)
 _OUTBOX_SIZE = 200
+
+#: seconds before the first restart of a bot that failed; each further
+#: failure in a row doubles it, up to the maximum
+_RESTART_DELAY = 5.0
+_MAX_RESTART_DELAY = 300.0
+
+#: a command older than this when the bot receives it does not run: Telegram
+#: keeps the updates that the bot could not fetch, so after an outage it
+#: delivers the commands that were sent meanwhile
+_MAX_COMMAND_AGE = datetime.timedelta(minutes=2)
+
+#: a broadcast that goes out later than this after it was queued shows its
+#: queue time, so that a message held through an outage does not read as news
+_LATE_AFTER = datetime.timedelta(minutes=1)
+
+#: seconds that ask() waits for the broadcasts queued before the question,
+#: so that a question comes after the photo or message that it is about
+_ASK_QUEUE_WAIT = 30.0
+
+#: the name that python-telegram-bot gives the task that polls Telegram
+_POLLING_TASK = "Updater:start_polling:polling_task"
+
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
+
+
+def _public_url(url: str) -> str:
+    """``url`` without its user info and query string, which can hold
+    credentials: the form that texts and log lines show."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+@dataclasses.dataclass(frozen=True)
+class _Outgoing:
+    """A queued broadcast: a text, or a photo with the text as its caption.
+
+    The photo is the content of a local file, read when it was queued, or a
+    URL that the sender fetches."""
+
+    text: str
+    photo: bytes | str | None
+    queued: datetime.datetime
+    #: its number in the order of queuing, from 1
+    number: int
 
 
 class TelegramNotifier:
@@ -61,17 +112,8 @@ class TelegramNotifier:
         )
         self._pending: dict[str, _PendingQuestion] = {}
 
-        self._app = telegram.ext.Application.builder().token(token).build()
-        for name in _COMMANDS:
-            self._app.add_handler(
-                telegram.ext.CommandHandler(name, self._make_command_handler(name))
-            )
-        self._app.add_handler(telegram.ext.CallbackQueryHandler(self._on_button))
-        # catch-all last: anything not matched above (/start, plain text) lands
-        # here so new users learn their id and how to request access.
-        self._app.add_handler(
-            telegram.ext.MessageHandler(telegram.ext.filters.ALL, self._on_message)
-        )
+        self._token = token
+        self._app = self._build_app()
 
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
@@ -79,8 +121,15 @@ class TelegramNotifier:
         )
         # broadcasts are queued and delivered off the engine thread, so a
         # slow or unreachable Telegram can never hold up the safety loop
-        self._outbox: queue.Queue[str] = queue.Queue(maxsize=_OUTBOX_SIZE)
+        self._outbox: queue.Queue[_Outgoing] = queue.Queue(maxsize=_OUTBOX_SIZE)
         self._stopping = threading.Event()
+        # set while the bot runs; the outbox waits for it
+        self._running = threading.Event()
+        # numbers of the last broadcast queued and of the last one that the
+        # sender is done with; ask() waits on the condition for the sender
+        self._progress = threading.Condition()
+        self._last_queued = 0
+        self._last_done = 0
         self._sender = threading.Thread(
             target=self._drain_outbox, name="telegram-outbox", daemon=True
         )
@@ -89,27 +138,127 @@ class TelegramNotifier:
     # lifecycle
     # ------------------------------------------------------------------
 
+    def _build_app(self) -> telegram.ext.Application:
+        app = telegram.ext.Application.builder().token(self._token).build()
+        for name in _COMMANDS:
+            app.add_handler(
+                telegram.ext.CommandHandler(name, self._make_command_handler(name))
+            )
+        app.add_handler(telegram.ext.CallbackQueryHandler(self._on_button))
+        # catch-all last: anything not matched above (/start, plain text) lands
+        # here so new users learn their id and how to request access.
+        app.add_handler(
+            telegram.ext.MessageHandler(telegram.ext.filters.ALL, self._on_message)
+        )
+        return app
+
     def start(self) -> None:
         self._thread.start()
         self._sender.start()
 
     def _run_loop(self) -> None:
-        asyncio.set_event_loop(self._loop)
-        try:
-            self._loop.run_until_complete(self._startup())
-            self._loop.run_forever()
-        except Exception:
-            self.log.exception("telegram bot loop crashed")
+        """Run the bot until :meth:`stop`; restart it after a failure.
 
-    async def _startup(self) -> None:
+        A failed start (Telegram does not answer) or the end of polling
+        tears the bot down and starts a new one after a delay that doubles
+        with each failure in a row.  Only the first failure of a row is
+        logged as an error, so an outage does not flood the log.
+        """
+        asyncio.set_event_loop(self._loop)
+        delay = _RESTART_DELAY
+        failures = 0
+        while not self._stopping.is_set():
+            try:
+                polling = self._loop.run_until_complete(self._startup())
+                if failures:
+                    self.log.info(
+                        "telegram bot started after %d failed attempt(s)", failures
+                    )
+                failures, delay = 0, _RESTART_DELAY
+                self._running.set()
+                self._serve(polling)
+            except Exception as error:
+                if not self._stopping.is_set():
+                    failures += 1
+                    self._log_failure(error, failures, delay)
+            finally:
+                self._running.clear()
+            with contextlib.suppress(Exception):
+                self._loop.run_until_complete(self._teardown())
+            if failures:
+                self._stopping.wait(delay)
+                delay = min(2 * delay, _MAX_RESTART_DELAY)
+                # python-telegram-bot cannot poll again with an application
+                # whose polling task ended in an error, so start a new one
+                self._app = self._build_app()
+
+    def _log_failure(self, error: Exception, failures: int, delay: float) -> None:
+        """Log a failure of the bot: the first of a row as an error, the
+        others at debug level."""
+        # the message of InvalidToken contains the bot token: log its type only
+        exc_info = None if isinstance(error, telegram.error.InvalidToken) else error
+        if failures == 1:
+            self.log.error(
+                "telegram bot failed (%s); restarting it in %.0f s "
+                "(logged once until it runs again)",
+                type(error).__name__,
+                delay,
+                exc_info=exc_info,
+            )
+        else:
+            self.log.debug(
+                "telegram bot failed again (%s, %d in a row)",
+                type(error).__name__,
+                failures,
+                exc_info=exc_info,
+            )
+
+    async def _startup(self) -> asyncio.Task:
+        """Start the bot and return the task that polls Telegram."""
         await self._app.initialize()
         await self._app.updater.start_polling()
+        polling = next(
+            (task for task in asyncio.all_tasks() if task.get_name() == _POLLING_TASK),
+            None,
+        )
+        if polling is None:
+            raise RuntimeError(f"found no task {_POLLING_TASK!r} after start_polling()")
         await self._app.start()
         self.log.info(
             "telegram bot polling (broadcast: %s, listen: %s)",
             self._broadcast_ids,
             self._listen_ids,
         )
+        return polling
+
+    def _serve(self, polling: asyncio.Task) -> None:
+        """Run the bot loop until :meth:`stop` stops it or polling ends.
+
+        Polling runs in a task of its own, and an error that ends it (a 401
+        answer, for example) does not leave ``run_forever()``.  So the end of
+        the task stops the loop too, and raises as a failure of the bot.
+        """
+
+        def stop_loop(_task: asyncio.Task) -> None:
+            self._loop.stop()
+
+        polling.add_done_callback(stop_loop)
+        try:
+            self._loop.run_forever()
+        finally:
+            polling.remove_done_callback(stop_loop)
+        if self._stopping.is_set():
+            return
+        if polling.done() and not polling.cancelled() and polling.exception():
+            raise polling.exception()
+        raise RuntimeError("telegram polling stopped")
+
+    async def _teardown(self) -> None:
+        """Stop and shut down the bot, also after a partial start, so that
+        the next start begins clean."""
+        for step in (self._app.updater.stop, self._app.stop, self._app.shutdown):
+            with contextlib.suppress(Exception):
+                await step()
 
     def stop(self) -> None:
         self._stopping.set()
@@ -117,16 +266,8 @@ class TelegramNotifier:
             self._sender.join(timeout=5)
         if not self._thread.is_alive():
             return
-
-        async def _shutdown():
-            try:
-                await self._app.updater.stop()
-                await self._app.stop()
-                await self._app.shutdown()
-            finally:
-                self._loop.stop()
-
-        asyncio.run_coroutine_threadsafe(_shutdown(), self._loop)
+        # the bot thread tears the bot down once its loop stops
+        self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=10)
 
     def _submit(self, coroutine, timeout: float = 30.0):
@@ -148,62 +289,157 @@ class TelegramNotifier:
         for minutes, during exactly the weather that triggered the close.
         ``ask()`` genuinely needs an answer and keeps its own blocking path.
         """
-        try:
-            self._outbox.put_nowait(str(message))
-        except queue.Full:
-            # drop the OLDEST: during an outage the newest state of the
-            # observatory is the one worth delivering
-            with contextlib.suppress(queue.Empty):
-                dropped = self._outbox.get_nowait()
-                self.log.warning("telegram outbox full; dropped %r", dropped[:80])
-            with contextlib.suppress(queue.Full):
-                self._outbox.put_nowait(str(message))
-
-    def _drain_outbox(self) -> None:
-        """Deliver queued broadcasts; runs on the bot thread, never the
-        engine's."""
-        while not self._stopping.is_set():
-            try:
-                message = self._outbox.get(timeout=1.0)
-            except queue.Empty:
-                continue
-            for chat_id in self._broadcast_ids:
-                try:
-                    self._submit(
-                        self._app.bot.send_message(chat_id=chat_id, text=message)
-                    )
-                except Exception:
-                    self.log.exception("could not broadcast to %s", chat_id)
+        self._enqueue(str(message))
 
     def broadcast_photo(self, url: str, message: str = "") -> None:
-        # observatory cameras live on the local network, so fetch the image
-        # here and upload the bytes (Telegram's servers can't reach the URL).
+        """Queue a photo (a URL or a local path) with ``message`` as its
+        caption, and return immediately, like :meth:`broadcast`.
+
+        A local file is read here, so that the photo shows the file as it
+        is now, also when the file is written again before the queue sends
+        it.  A URL is fetched when the photo is sent.
+        """
+        url, message = str(url), str(message)
+        if urllib.parse.urlparse(url).scheme not in ("", "file"):
+            self._enqueue(message, url)
+            return
         try:
-            payload = self._fetch_photo(str(url))
+            photo = self._read_photo(url)
         except FileNotFoundError:
             # a plot that has not been rendered yet is routine, not a fault:
             # `make_queue` sends last night's plan first, and on a night with
-            # no history that file does not exist - send_photo raised, the
-            # item's on_error aborted, and the plan was built but never
-            # announced (2026-07-22). Fall back to the text.
-            self.log.info("photo %s does not exist (yet); sending text only", url)
+            # no history that file does not exist. Fall back to the text.
+            self.log.info(
+                "photo %s does not exist (yet); sending text only", _public_url(url)
+            )
             if message:
-                self.broadcast(message)
+                self._enqueue(message)
             return
         except Exception:
-            self.log.exception("could not fetch photo from %s", url)
-            self.broadcast(f"Could not fetch photo from {url}\n{message}")
+            self.log.exception("could not read photo %s", _public_url(url))
+            self._enqueue(f"Could not fetch photo from {_public_url(url)}\n{message}")
             return
-        for chat_id in self._broadcast_ids:
+        self._enqueue(message, photo)
+
+    def _enqueue(self, text: str, photo: bytes | str | None = None) -> None:
+        # under the lock, so that the queue holds the broadcasts in the
+        # order of their numbers
+        with self._progress:
+            self._last_queued += 1
+            outgoing = _Outgoing(text, photo, _utcnow(), self._last_queued)
             try:
-                self._submit(
-                    self._app.bot.send_photo(
-                        chat_id=chat_id, photo=payload, caption=message or None
-                    ),
-                    timeout=60,
+                self._outbox.put_nowait(outgoing)
+            except queue.Full:
+                # drop the OLDEST: during an outage the newest state of the
+                # observatory is the one worth delivering
+                with contextlib.suppress(queue.Empty):
+                    dropped = self._outbox.get_nowait()
+                    self.log.warning(
+                        "telegram outbox full; dropped %r", dropped.text[:80]
+                    )
+                with contextlib.suppress(queue.Full):
+                    self._outbox.put_nowait(outgoing)
+
+    def _drain_outbox(self) -> None:
+        """Deliver queued broadcasts; runs on its own thread, never the
+        engine's.  While the bot is down the broadcasts wait in the queue."""
+        while not self._stopping.is_set():
+            if not self._running.wait(timeout=1.0):
+                continue
+            try:
+                outgoing = self._outbox.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            try:
+                self._deliver(outgoing)
+            finally:
+                with self._progress:
+                    self._last_done = outgoing.number
+                    self._progress.notify_all()
+
+    def _deliver(self, outgoing: _Outgoing) -> None:
+        text = outgoing.text
+        if _utcnow() - outgoing.queued > _LATE_AFTER:
+            stamp = f"(queued {outgoing.queued:%H:%M} UTC)"
+            text = f"{text} {stamp}" if text else stamp
+        if outgoing.photo is not None:
+            self._send_photo(outgoing.photo, text)
+        else:
+            self._send_text(text)
+
+    def _send_text(self, text: str) -> None:
+        for chat_id in self._broadcast_ids:
+            self._send("send_message", chat_id, text=text)
+
+    def _send(
+        self,
+        method: str,
+        chat_id: int,
+        timeout: float = 30.0,
+        deadline: float | None = None,
+        wake: threading.Event | None = None,
+        **kwargs,
+    ):
+        """Call the bot ``method`` for one chat; return its result, or None
+        when it fails.
+
+        When Telegram refuses with 429 (flood control, as after an outage
+        when the whole queue goes out), wait as long as it asks and send the
+        same message again: a dropped message would be one of the newest.
+        The wait ends early when ``wake`` is set, by default when the
+        notifier stops.  With a ``deadline`` (a ``time.monotonic()`` value),
+        a message that could only go out again after it is given up.
+        """
+        wake = wake if wake is not None else self._stopping
+        while True:
+            try:
+                call = getattr(self._app.bot, method)(chat_id=chat_id, **kwargs)
+                return self._submit(call, timeout=timeout)
+            except telegram.error.RetryAfter as error:
+                # an int, or a timedelta when PTB_TIMEDELTA is set
+                wait = error.retry_after
+                if isinstance(wait, datetime.timedelta):
+                    wait = wait.total_seconds()
+                if deadline is not None and time.monotonic() + wait >= deadline:
+                    self.log.warning(
+                        "telegram flood control: no time left to send to %s again",
+                        chat_id,
+                    )
+                    return None
+                self.log.warning(
+                    "telegram flood control: sending to %s again in %.0f s",
+                    chat_id,
+                    wait,
                 )
+                if wake.wait(wait):
+                    return None
             except Exception:
-                self.log.exception("could not send photo to %s", chat_id)
+                self.log.exception("could not send to %s", chat_id)
+                return None
+
+    def _send_photo(self, photo: bytes | str, message: str) -> None:
+        if isinstance(photo, str):
+            # observatory cameras live on the local network, so fetch the
+            # image here and upload the bytes (Telegram's servers can't reach
+            # the URL).  The text sent instead of a photo goes out from here,
+            # not through the queue, so that it keeps the place of the photo.
+            url = photo
+            try:
+                photo = self._fetch_photo(url)
+            except Exception:
+                self.log.exception("could not fetch photo from %s", _public_url(url))
+                self._send_text(
+                    f"Could not fetch photo from {_public_url(url)}\n{message}"
+                )
+                return
+        for chat_id in self._broadcast_ids:
+            self._send(
+                "send_photo",
+                chat_id,
+                timeout=60,
+                photo=photo,
+                caption=message or None,
+            )
 
     @staticmethod
     def _is_private_host(host: str) -> bool:
@@ -221,19 +457,34 @@ class TelegramNotifier:
             for address in addresses
         )
 
-    def _fetch_photo(self, url: str) -> bytes:
-        """Read a photo from disk or fetch it over HTTP(S).
+    @staticmethod
+    def _read_photo(url: str) -> bytes:
+        """Read a local photo: an absolute or relative path, or a ``file://``
+        URL.  urlopen rejects a bare path for lacking a scheme, which is
+        what the locally rendered plots always are."""
+        parsed = urllib.parse.urlparse(url)
+        path = urllib.request.url2pathname(parsed.path) if parsed.scheme else url
+        with open(path, "rb") as fp:
+            return fp.read()
 
-        Local paths (absolute, relative or ``file://``) are read directly:
-        urlopen rejects a bare path for lacking a scheme, which is what the
-        locally rendered plots always are.
+    def _fetch_photo(self, url: str) -> bytes:
+        """Fetch a photo over HTTP(S).
+
+        urlopen() does not accept a user and password in the URL, so they
+        go in a basic Authorization header, which a redirect does not pass
+        on to another host.
         """
         parsed = urllib.parse.urlparse(url)
-        if parsed.scheme in ("", "file"):
-            path = urllib.request.url2pathname(parsed.path) if parsed.scheme else url
-            with open(path, "rb") as fp:
-                return fp.read()
-
+        request = urllib.request.Request(url)
+        if parsed.scheme in ("http", "https") and parsed.username is not None:
+            host = parsed.netloc.rpartition("@")[2]
+            request = urllib.request.Request(parsed._replace(netloc=host).geturl())
+            credentials = ":".join(
+                urllib.parse.unquote(part or "")
+                for part in (parsed.username, parsed.password)
+            )
+            token = base64.b64encode(credentials.encode()).decode("ascii")
+            request.add_unredirected_header("Authorization", f"Basic {token}")
         # Certificate verification is bypassed for hosts on the local network
         # (always) and for every host when verify_ssl is off (observatories
         # whose external self-signed feeds would otherwise fail). By default
@@ -249,14 +500,20 @@ class TelegramNotifier:
             self.log.debug("photo host %s: TLS not verified", parsed.hostname)
         else:
             context = None
-        with urllib.request.urlopen(url, timeout=30, context=context) as response:
+        with urllib.request.urlopen(request, timeout=30, context=context) as response:
             return response.read()
 
     def ask(self, question: str, timeout: datetime.timedelta) -> str:
         """Ask the listeners a yes/no question with inline buttons; the first
-        answer from an authorized chat wins.  Times out to "no"."""
-        if not self._listen_ids or not self._thread.is_alive():
+        answer from an authorized chat wins.  Times out to "no".
+
+        The question first waits, at most ``_ASK_QUEUE_WAIT`` seconds, for
+        the broadcasts queued before it.  When Telegram refuses the question
+        with 429, it goes out again after the wait that Telegram asks for,
+        and that wait counts against ``timeout``."""
+        if not self._listen_ids or not self._running.is_set():
             return "no"
+        self._wait_for_outbox(_ASK_QUEUE_WAIT)
 
         pending = _PendingQuestion(question)
         self._pending[pending.token] = pending
@@ -273,26 +530,43 @@ class TelegramNotifier:
                 ]
             ]
         )
-        try:
-            for chat_id in self._listen_ids:
-                message = self._submit(
-                    self._app.bot.send_message(
-                        chat_id=chat_id,
-                        text=f"[waiting {seconds:.0f}s] {question}",
-                        reply_markup=keyboard,
-                    )
-                )
+        # sending, and waiting after a 429, count against the timeout, so
+        # that a question never holds its caller longer than ``timeout``
+        deadline = time.monotonic() + seconds
+        for chat_id in self._listen_ids:
+            if pending.event.is_set() or time.monotonic() >= deadline:
+                break  # answered already, or no time left to answer
+            message = self._send(
+                "send_message",
+                chat_id,
+                deadline=deadline,
+                wake=pending.event,
+                text=f"[waiting {seconds:.0f}s] {question}",
+                reply_markup=keyboard,
+            )
+            if message is not None:
                 pending.messages.append(message)
-        except Exception:
-            self.log.exception("could not send question")
 
-        pending.event.wait(seconds)
+        pending.event.wait(max(0.0, deadline - time.monotonic()))
         self._pending.pop(pending.token, None)
 
         if pending.answer is None:
             self._edit_pending(pending, f"{question} (timed out)")
             return "no"
         return pending.answer
+
+    def _wait_for_outbox(self, limit: float) -> None:
+        """Wait until the sender is done with the broadcasts queued so far,
+        at most ``limit`` seconds."""
+        with self._progress:
+            last = self._last_queued
+            if not self._progress.wait_for(
+                lambda: self._last_done >= last, timeout=limit
+            ):
+                self.log.warning(
+                    "asking before %d queued broadcast(s) went out",
+                    last - self._last_done,
+                )
 
     # ------------------------------------------------------------------
     # telegram handlers (run on the bot loop)
@@ -337,12 +611,35 @@ class TelegramNotifier:
                 return
             if self._commands is None:
                 return
+            if await self._refuse_if_stale(update, name):
+                return
             reply = await asyncio.to_thread(
                 self._commands.handle, name, list(context.args or [])
             )
             await self._send_reply(update.effective_chat.id, reply)
 
         return handler
+
+    async def _refuse_if_stale(self, update: telegram.Update, name: str) -> bool:
+        """Tell the chat that a command older than ``_MAX_COMMAND_AGE`` did
+        not run, and return True for such a command."""
+        message = update.effective_message
+        if message is None or _utcnow() - message.date <= _MAX_COMMAND_AGE:
+            return False
+        sent = f"{message.date.astimezone(datetime.UTC):%H:%M} UTC"
+        command = message.text or f"/{name}"
+        self.log.warning("did not run %r: sent at %s, too old", command, sent)
+        try:
+            await self._app.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text=(
+                    f"{command} was sent at {sent}. It is too old and did not "
+                    "run. Send it again if it is still needed."
+                ),
+            )
+        except Exception:
+            self.log.debug("could not answer a command that is too old", exc_info=True)
+        return True
 
     async def _send_reply(self, chat_id: int, reply: Reply) -> None:
         markup = None

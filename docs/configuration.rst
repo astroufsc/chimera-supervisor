@@ -46,6 +46,11 @@ Semantics
   by the supervisor itself when the matching chimera event arrives.  They
   carry no conditions but are not operator procedures: they never appear in
   ``/list`` and Telegram ``/run`` will not start them (the CLI still can).
+* A Telegram command that is more than 2 minutes old when the bot receives
+  it does not run, and the bot answers that it was too old. Telegram keeps
+  the commands that are sent while the bot cannot reach it, and delivers
+  them when the bot runs again: send such a command again if it is still
+  needed.
 
 Durations
 ---------
@@ -201,6 +206,23 @@ Actions
     - action: ask_operator     # informational; answer is broadcast
       question: Everything looks fine?
       timeout: 120s
+
+``notify`` and ``send_photo`` never wait for Telegram: they queue the message
+and the checklist goes on. ``send_photo`` reads a local file when it queues
+the photo, so the photo shows the file as it was when the item ran. It
+fetches a URL when the queue sends the photo. A URL can hold a user and a
+password, as in ``http://user:password@camera.lan/image.jpg``: the bot sends
+them to the camera in a basic ``Authorization`` header, and its texts and
+log lines show the URL without them and without the query string.
+
+A message that goes out more than a minute after it was queued, for example
+after Telegram was out of reach, ends with its queue time, such as
+``(queued 21:04 UTC)``. ``ask_operator`` waits up to 30 s for the messages
+queued before it, so that the question comes after the photo or message
+that it is about. When Telegram refuses a message or a question because
+the bot sends too many (an answer 429), the bot waits as long as Telegram
+asks and sends it again. The waits of a question count against its
+``timeout``.
 
 ``run_script``::
 

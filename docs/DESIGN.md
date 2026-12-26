@@ -257,14 +257,30 @@ supervisor logic:
   (text + optional buttons) that the transport renders natively (Telegram
   inline keyboards, Slack Block Kit buttons, …).
 - `telegrambot.py::TelegramNotifier` — the only Telegram-specific file
-  (python-telegram-bot ≥ 21, asyncio in a daemon thread). A future
+  (python-telegram-bot ≥ 21, asyncio in a daemon thread). `broadcast` and
+  `broadcast_photo` only queue and return at once; a sender thread delivers
+  the queue while the bot runs. `broadcast_photo` reads a local file when it
+  queues the photo, and the sender fetches a URL when it sends it, with the
+  user and password of the URL in a basic `Authorization` header. Texts and
+  log lines show a URL without its user info and query string. A message
+  that goes out more than a minute after it was queued shows its queue time,
+  such as "(queued 21:04 UTC)". When Telegram refuses a message with 429
+  (flood control), the sender waits as long as Telegram asks and sends the
+  same message again. `ask` waits up to 30 s for the messages queued before
+  the question. It sends the question itself, with the same retry after a
+  429, and the retry waits count against the timeout of the question. When
+  the bot fails to start, or its polling task ends, its thread starts a new
+  bot after 5 s, doubling with each failure in a row up to 5 min, and logs
+  only the first failure of a row as an error. A future
   `slackbot.py` implements the same two protocols (`Notifier` + command
   transport delegating to `OperatorCommands`) and plugs into the controller's
   `_setup_notifier()` unchanged.
 
 Commands are only accepted from the configured chat ids (the legacy bot
-accepted `/run` from anyone). No telegram import happens unless a token is
-configured.
+accepted `/run` from anyone). A command that is more than 2 minutes old when
+the bot receives it does not run, and the bot tells the chat so: Telegram
+keeps the commands sent while the bot is down and delivers them later. No
+telegram import happens unless a token is configured.
 
 ## RobObs port (in the chimera-robobs repository)
 
