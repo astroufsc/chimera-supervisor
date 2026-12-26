@@ -211,6 +211,47 @@ def test_a_reload_that_fails_to_write_keeps_the_items_and_info(supervisor):
     assert "- close_on_rain: DEACTIVATED since" in supervisor.status_summary()
 
 
+def in_a_thread_during(target, call):
+    """Run ``call`` on another thread while ``target`` runs, and give it
+    0.2 s to end before ``target`` goes on."""
+    threads = []
+
+    def wrapper(*args):
+        thread = threading.Thread(target=call)
+        thread.start()
+        thread.join(timeout=0.2)
+        threads.append(thread)
+        return target(*args)
+
+    return wrapper, threads
+
+
+def test_a_deactivate_during_a_reload_applies_to_the_new_items(supervisor):
+    supervisor.store.prune_items, threads = in_a_thread_during(
+        supervisor.store.prune_items,
+        lambda: supervisor.deactivate("close_on_rain", "ana"),
+    )
+
+    supervisor.reload_checklist()
+    threads[0].join(timeout=5)
+
+    assert supervisor.engine.item("close_on_rain").active is False
+    assert "- close_on_rain: DEACTIVATED by ana since" in supervisor.status_summary()
+
+
+def test_a_start_during_a_stop_leaves_the_checklist_running(supervisor):
+    supervisor.engine.abort, threads = in_a_thread_during(
+        supervisor.engine.abort, lambda: supervisor.start_checklist("bo")
+    )
+
+    supervisor.stop_checklist("ana")
+    threads[0].join(timeout=5)
+
+    assert supervisor._running is True
+    assert first_line(supervisor) == "Checklist: running, 1 automatic item"
+    assert "Checklist STARTED again by bo" in supervisor.notifier.messages[-1]
+
+
 def test_the_cli_names_who_stopped_and_started(monkeypatch):
     calls = []
 
