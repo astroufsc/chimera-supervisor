@@ -9,8 +9,12 @@ context built from fakes; the ``Supervisor`` controller builds one from live
 chimera proxies.
 """
 
+import contextlib
 import datetime
 import logging
+import os
+import signal
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -50,6 +54,31 @@ class Notifier(Protocol):
         ...
 
 
+class ScriptGroups:
+    """The process groups of the ``run_script`` runs that have not ended, so
+    that the supervisor can kill them when it stops."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._groups: set[int] = set()
+
+    def add(self, pgid: int) -> None:
+        with self._lock:
+            self._groups.add(pgid)
+
+    def discard(self, pgid: int) -> None:
+        with self._lock:
+            self._groups.discard(pgid)
+
+    def kill(self) -> None:
+        """Kill every process group of a run that has not ended."""
+        with self._lock:
+            groups = list(self._groups)
+        for pgid in groups:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pgid, signal.SIGKILL)
+
+
 @dataclass
 class Context:
     """Everything a condition or action may need at evaluation time.
@@ -78,6 +107,13 @@ class Context:
 
     #: measurements older than this are considered stale
     max_weather_age: datetime.timedelta = datetime.timedelta(minutes=10)
+
+    #: directory where run_script keeps the whole output of each run in a
+    #: file of its own; None keeps only the excerpts in the log and messages
+    script_output_dir: str | None = None
+
+    #: the process groups of the run_script runs that have not ended
+    scripts: ScriptGroups = field(default_factory=ScriptGroups)
 
     #: resolve an arbitrary chimera location ("/FanClass/name") to a proxy
     resolve: Callable[[str], Any] = lambda location: None

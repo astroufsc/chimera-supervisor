@@ -20,12 +20,14 @@ import contextlib
 import datetime
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import IO, Any, ClassVar
 
 from chimera_supervisor.core.context import Context
 from chimera_supervisor.core.durations import format_duration, parse_duration
@@ -773,6 +775,151 @@ class AskOperatorAction(Action):
 # --------------------------------------------------------------------------
 
 
+#: the name of a run_script output file: UTC start time, then the script
+_OUTPUT_NAME = re.compile(r"\d{8}T\d{6}Z-.*\.log")
+
+
+def _prune_outputs(directory: str, before: datetime.datetime, max_bytes: int) -> None:
+    """Delete the run_script output files of runs started before ``before``,
+    then the oldest of the others until they hold at most ``max_bytes``.
+
+    The start time is the first 16 characters of the name, so the names sort
+    from the oldest to the newest.
+    """
+    cutoff = f"{before:%Y%m%dT%H%M%SZ}"
+    kept = []
+    for entry in sorted(os.scandir(directory), key=lambda entry: entry.name):
+        if not _OUTPUT_NAME.fullmatch(entry.name):
+            continue
+        with contextlib.suppress(OSError):
+            if entry.name[:16] < cutoff:
+                os.remove(entry.path)
+            else:
+                kept.append((entry.path, entry.stat().st_size))
+    total = sum(size for _, size in kept)
+    for path, size in kept:
+        if total <= max_bytes:
+            break
+        with contextlib.suppress(OSError):
+            os.remove(path)
+            total -= size
+
+
+def _create_output(path: str) -> IO[bytes]:
+    """Create the file for the output of one run (it must not exist yet)."""
+    return open(path, "xb")
+
+
+class _OutputCopy(threading.Thread):
+    """Copy the output of a script from its pipe to a file, and keep the end
+    of it in memory for the message and the log line.
+
+    The file is ``<stem>.log`` (``<stem>-1.log`` and so on when the name is
+    taken).  It is created at the first byte, so a run with no output leaves
+    no file.  Past ``limit`` bytes, one line says that the output was cut and
+    the rest is not written.  When the file cannot be created or written, the
+    copy gives it up and logs why.  In all cases the thread reads the pipe to
+    its end: the script never blocks on a full pipe and never sees an error
+    of the file.
+    """
+
+    #: how much the thread reads from the pipe at a time
+    _CHUNK: ClassVar[int] = 65536
+
+    def __init__(
+        self,
+        pipe: IO[bytes],
+        stem: str | None,
+        limit: int,
+        tail_bytes: int,
+        script: str,
+        log: logging.Logger,
+    ):
+        super().__init__(name=f"run_script output:{script[:40]}", daemon=True)
+        self._pipe = pipe
+        self._stem = stem
+        self._limit = limit
+        self._tail_bytes = tail_bytes
+        self._script = script
+        self._log = log
+        self._lock = threading.Lock()
+        self._tail = bytearray()
+        self._file: IO[bytes] | None = None
+        self._path: str | None = None
+        self._written = 0
+        self._at_line_start = True
+        self._done = stem is None  # nothing more goes to the file
+
+    @property
+    def path(self) -> str | None:
+        """The file with the whole output (cut at the limit), or None when
+        there was no output or the file could not be created or written."""
+        return self._path
+
+    def tail(self) -> str:
+        """The end of the output read so far."""
+        with self._lock:
+            return bytes(self._tail).decode(errors="replace")
+
+    def run(self) -> None:
+        try:
+            while chunk := os.read(self._pipe.fileno(), self._CHUNK):
+                with self._lock:
+                    self._tail += chunk
+                    del self._tail[: -self._tail_bytes]
+                if not self._done:
+                    self._write(chunk)
+        finally:
+            self._pipe.close()
+            self._close()
+
+    def _write(self, chunk: bytes) -> None:
+        try:
+            if self._file is None:
+                self._file = self._create()
+            room = self._limit - self._written
+            head = chunk[:room]
+            self._file.write(head)
+            self._written += len(head)
+            if head:
+                self._at_line_start = head.endswith(b"\n")
+            if len(chunk) > room:
+                note = f"[run_script: output cut after {self._limit} bytes]\n"
+                if not self._at_line_start:
+                    note = "\n" + note
+                self._file.write(note.encode())
+                self._done = True
+            self._file.flush()
+        except OSError as e:
+            self._log.warning(
+                "run_script: cannot keep the output of %s in %s: %s",
+                self._script,
+                self._path or f"{self._stem}.log",
+                e,
+            )
+            self._path = None
+            self._done = True
+            self._close()
+
+    def _create(self) -> IO[bytes]:
+        n = 0
+        while True:
+            path = f"{self._stem}-{n}.log" if n else f"{self._stem}.log"
+            try:
+                file = _create_output(path)
+            except FileExistsError:
+                n += 1
+                continue
+            self._path = path
+            return file
+
+    def _close(self) -> None:
+        if self._file is not None:
+            with contextlib.suppress(OSError):
+                self._file.close()
+            self._file = None
+
+
 @dataclass(frozen=True)
 class RunScriptAction(Action):
     """Run a shell command; a non-zero exit is reported with the script's output.
@@ -790,6 +937,15 @@ class RunScriptAction(Action):
     _MAX_OUTPUT: ClassVar[int] = 1200
     #: a log line can hold more than a notification; still bound pathological output
     _MAX_LOG_OUTPUT: ClassVar[int] = 4000
+    #: how long the file with a run's whole output is kept
+    _KEEP_OUTPUT: ClassVar[datetime.timedelta] = datetime.timedelta(days=14)
+    #: the largest file kept for one run; the rest of the output is dropped
+    _MAX_OUTPUT_FILE: ClassVar[int] = 10 * 1024 * 1024
+    #: the largest size of the output directory; the oldest files go first
+    _MAX_OUTPUT_DIR: ClassVar[int] = 200 * 1024 * 1024
+    #: after a kill, how long to wait for a process outside the group that
+    #: still holds the output pipe
+    _AFTER_KILL: ClassVar[float] = 1.0
 
     path: str
     timeout: datetime.timedelta = _DEFAULT_TIMEOUT
@@ -855,29 +1011,94 @@ class RunScriptAction(Action):
             cfg["quiet"] = True
         return cfg
 
-    def _run_script(self) -> tuple[int, str]:
+    def _output_stem(self, ctx: Context) -> str | None:
+        """The path without ``.log`` of the file for the whole output of a
+        run that starts now, or None when it is not kept.
+
+        The file is in ``ctx.script_output_dir``, named by the UTC start time
+        and the script.  Old files are deleted there first: those older than
+        ``_KEEP_OUTPUT``, then the oldest until a whole new output fits in
+        ``_MAX_OUTPUT_DIR``.  When the directory cannot be used, the output is
+        not kept and the script runs anyway.
+        """
+        directory = ctx.script_output_dir
+        if not directory:
+            return None
+        now = datetime.datetime.now(datetime.UTC)
+        # the first word that is not a VAR=value assignment
+        words = [word for word in self.path.split() if "=" not in word]
+        name = os.path.basename(words[0]) if words else "script"
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:40]
+        try:
+            os.makedirs(directory, exist_ok=True)
+            _prune_outputs(
+                directory,
+                now - self._KEEP_OUTPUT,
+                self._MAX_OUTPUT_DIR - self._MAX_OUTPUT_FILE,
+            )
+        except OSError as e:
+            ctx.log.warning(
+                "run_script: cannot keep the output of %s in %s: %s",
+                self.path,
+                directory,
+                e,
+            )
+            return None
+        return os.path.join(directory, f"{now:%Y%m%dT%H%M%SZ}-{name}")
+
+    def _run_script(self, ctx: Context) -> tuple[int | None, str, str | None]:
         """Run the command in its own process group so a timeout can kill
-        the whole tree, not just the shell.  Returns (exit status, output)
-        with stderr folded into stdout."""
+        the whole tree, not just the shell.  Its stdout and stderr go together
+        into a pipe, and a thread copies the pipe to a file (see
+        :class:`_OutputCopy`).
+
+        The run ends when the pipe is closed and the shell has exited, so a
+        child that the script leaves in the background with the output open
+        is part of the run.  The timeout covers the whole run: when it
+        expires, the process group is killed.  ``ctx.scripts`` holds the
+        group while the run lasts, so the supervisor can kill it when it
+        stops.
+
+        Returns the exit status (None when the timeout killed it), the end of
+        the output, and the path of the file with the whole output (None when
+        it is not kept, or the output was empty).
+        """
+        stem = self._output_stem(ctx)
+        deadline = time.monotonic() + self.timeout.total_seconds()
         proc = subprocess.Popen(
             self.path,
             shell=True,
             start_new_session=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
         )
+        ctx.scripts.add(proc.pid)
         try:
-            output, _ = proc.communicate(timeout=self.timeout.total_seconds())
-            return proc.returncode, output
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                proc.kill()
-            proc.communicate()  # drain the pipe so the child is reaped
-            raise
+            copy = _OutputCopy(
+                proc.stdout,
+                stem,
+                limit=self._MAX_OUTPUT_FILE,
+                # enough bytes for _MAX_LOG_OUTPUT characters of any encoding
+                tail_bytes=4 * self._MAX_LOG_OUTPUT,
+                script=self.path,
+                log=ctx.log,
+            )
+            copy.start()
+            copy.join(max(0.0, deadline - time.monotonic()))
+            status = None
+            if not copy.is_alive():
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    status = proc.wait(max(0.0, deadline - time.monotonic()))
+            if status is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
+                proc.wait()  # reap the child
+                copy.join(self._AFTER_KILL)
+        finally:
+            ctx.scripts.discard(proc.pid)
+        return status, copy.tail(), copy.path
 
     @staticmethod
     def _tail(text: str, limit: int) -> str:
@@ -886,14 +1107,27 @@ class RunScriptAction(Action):
             return "[...]" + text[-limit:]
         return text
 
-    def _failure_message(self, status: int, output: str, what: str = "Script") -> str:
-        """Report the exit status, quoting the tail of the output - for a check
-        script that is the line explaining what is wrong."""
-        message = f"{what} {self.path} exited with status {status}."
+    def _failure_message(
+        self, status: int | None, output: str, saved: str | None, what: str = "Script"
+    ) -> str:
+        """Report the exit status (or the timeout) and the file with the whole
+        output, quoting the tail of the output - for a check script that is
+        the line explaining what is wrong."""
+        if status is None:
+            message = (
+                f"{what} {self.path} killed after "
+                f"{format_duration(self.timeout)} timeout."
+            )
+        else:
+            message = f"{what} {self.path} exited with status {status}."
+        if saved:
+            message += f" Whole output: {saved}"
         text = self._tail(output, self._MAX_OUTPUT)
         return f"{message}\n{text}" if text else message
 
-    def _log_output(self, ctx: Context, status: int, output: str) -> None:
+    def _log_output(
+        self, ctx: Context, status: int | None, output: str, saved: str | None
+    ) -> None:
         """Record the script's output in supervisor.log (never the notifier),
         so a ``quiet`` periodic check still leaves a verifiable trail - e.g. a
         health check can print its measurement and it is kept for later."""
@@ -901,28 +1135,24 @@ class RunScriptAction(Action):
         if not text:
             return
         level = logging.INFO if status == 0 else logging.WARNING
+        outcome = "timed out" if status is None else f"exited {status}"
+        whole = f" (whole output: {saved})" if saved else ""
         ctx.log.log(
-            level, "run_script %s exited %d; output:\n%s", self.path, status, text
+            level, "run_script %s %s; output%s:\n%s", self.path, outcome, whole, text
         )
 
     def _run_and_report(self, ctx: Context) -> None:
         """Background worker: never raises, only broadcasts the outcome."""
         try:
-            status, output = self._run_script()
-        except subprocess.TimeoutExpired:
-            _broadcast(
-                ctx,
-                f"Background script {self.path} killed after "
-                f"{format_duration(self.timeout)} timeout.",
-            )
-            return
+            status, output, saved = self._run_script(ctx)
         except Exception as e:
             _broadcast(ctx, f"Background script {self.path} failed: {e}")
             return
-        self._log_output(ctx, status, output)
+        self._log_output(ctx, status, output, saved)
         if status != 0:
             _broadcast(
-                ctx, self._failure_message(status, output, what="Background script")
+                ctx,
+                self._failure_message(status, output, saved, what="Background script"),
             )
 
     def execute(self, ctx: Context) -> None:
@@ -970,20 +1200,15 @@ class RunScriptAction(Action):
             return
         if not self.quiet:
             _broadcast(ctx, f"Running {self.path}...")
-        try:
-            status, output = self._run_script()
-        except subprocess.TimeoutExpired:
-            _broadcast(
-                ctx,
-                f"Script {self.path} killed after {format_duration(self.timeout)} "
-                "timeout.",
-            )
+        status, output, saved = self._run_script(ctx)
+        self._log_output(ctx, status, output, saved)
+        if status is None:
+            _broadcast(ctx, self._failure_message(status, output, saved))
             raise ActionError(
                 f"script {self.path} timed out after {format_duration(self.timeout)}"
-            ) from None
-        self._log_output(ctx, status, output)
+            )
         if status != 0:
-            _broadcast(ctx, self._failure_message(status, output))
+            _broadcast(ctx, self._failure_message(status, output, saved))
             raise ActionError(f"script {self.path} exited with status {status}")
 
 
