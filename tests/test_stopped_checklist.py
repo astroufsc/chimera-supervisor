@@ -188,3 +188,44 @@ def test_a_stop_while_the_hook_waits_for_a_cycle_skips_it(supervisor):
     join_hook()
 
     assert not hook_ran(supervisor)
+
+
+class WatchedLock:
+    """A reentrant lock that sets ``waiting`` when a thread starts to wait
+    for it in a ``with`` block."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self.waiting = threading.Event()
+
+    def acquire(self, *args, **kwargs):
+        return self._lock.acquire(*args, **kwargs)
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        self.waiting.set()
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def test_a_stop_while_the_worker_waits_for_the_lock_runs_no_cycle(supervisor):
+    cycles = []
+    supervisor.engine.run_cycle = lambda: cycles.append("cycle")
+    supervisor._cycle_lock = lock = WatchedLock()
+    worker = threading.Thread(target=supervisor._work_loop, daemon=True)
+
+    with lock:  # a /run holds the lock
+        lock.waiting.clear()
+        supervisor._trigger.set()
+        worker.start()
+        assert lock.waiting.wait(timeout=5)  # the worker passed its first test
+        supervisor.stop_checklist("ana")
+    supervisor._shutdown.set()
+    worker.join(timeout=5)
+
+    assert cycles == []
