@@ -400,20 +400,27 @@ class Supervisor(ChimeraObject):
         only, and runs no automatic item until a reload loads every file.
         """
         directory = os.path.expanduser(str(self["checklist_dir"]))
-        try:
-            loaded = checklist.load_directory(directory)
-            errors = [str(error) for error in loaded.errors.values()]
-        except ConfigError as e:
-            loaded = checklist.LoadedChecklist()
-            errors = [str(e)]
+        # one lock from the read of the files until the engine has the new
+        # items: two reloads at the same time then load in turn, and the one
+        # that read the files last also sets the items last
+        with self._cycle_lock:
+            try:
+                loaded = checklist.load_directory(directory)
+                errors = [str(error) for error in loaded.errors.values()]
+            except ConfigError as e:
+                loaded = checklist.LoadedChecklist()
+                errors = [str(e)]
+            if not errors:
+                self.engine.ctx = self._build_context()
+                self.engine.load(loaded.items)
+            elif at_start:
+                self.engine.load_manual(loaded.items)
+            manual_only = self.engine.manual_only
         if errors:
-            with self._cycle_lock:
-                if at_start:
-                    self.engine.load_manual(loaded.items)
-                if self.engine.manual_only:
-                    outcome = "no automatic item runs until a reload loads every file"
-                else:
-                    outcome = "keeping the running checklist"
+            if manual_only:
+                outcome = "no automatic item runs until a reload loads every file"
+            else:
+                outcome = "keeping the running checklist"
             verb = "load" if at_start else "reload"
             message = "\n".join(
                 [f"checklist {verb} FAILED, {outcome}:"]
@@ -422,9 +429,6 @@ class Supervisor(ChimeraObject):
             self._alert(message)
             return message
         items = loaded.items
-        with self._cycle_lock:
-            self.engine.ctx = self._build_context()
-            self.engine.load(items)
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
             f"({len(self.engine.manual_items())} manual)"

@@ -5,6 +5,7 @@
 checklist stays as it is."""
 
 import datetime
+import threading
 
 import pytest
 
@@ -247,6 +248,39 @@ def test_a_failed_start_keeps_the_stored_status(make_supervisor, tmp_path):
     assert second.reload_checklist().startswith("checklist loaded")
     second.engine.run_cycle()
     assert "close_at_sunrise ran" not in second.recorder.messages
+
+
+def test_two_reloads_at_the_same_time_load_in_turn(supervisor, tmp_path, monkeypatch):
+    directory = tmp_path / "checklist"
+    (directory / "a.yaml").write_text(GOOD.format(name="old"))
+    supervisor.__start__()
+
+    real_load_directory = checklist.load_directory
+    first_read = threading.Event()
+    release_first = threading.Event()
+
+    def load_directory(path):
+        loaded = real_load_directory(path)
+        if not first_read.is_set():
+            first_read.set()
+            release_first.wait(timeout=5)
+        return loaded
+
+    monkeypatch.setattr(checklist, "load_directory", load_directory)
+    first = threading.Thread(target=supervisor.reload_checklist)
+    first.start()
+    assert first_read.wait(timeout=5)
+
+    # the first reload read the old file, the second one starts after the edit
+    (directory / "a.yaml").write_text(GOOD.format(name="new"))
+    second = threading.Thread(target=supervisor.reload_checklist)
+    second.start()
+    second.join(timeout=0.5)
+    release_first.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert supervisor.items() == ["new"]
 
 
 def test_a_missing_directory_is_broadcast(supervisor, tmp_path):

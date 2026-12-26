@@ -59,10 +59,12 @@ the supervisor broadcasts which files failed and why, and:
 Only a load where every file loads replaces the items (`Engine.load`), and
 only that load drops the stored state (`item_state`, `condition_state`) of
 items that are gone. A failed load keeps the stored status and `for:` timers
-of every item. Every parse error, a plain `ValueError` from a value parser or
-from YAML included, becomes a `ConfigError` with the file name. The Telegram
-bot starts last in `__start__`, so it never answers for a supervisor whose
-start failed.
+of every item. A load holds the cycle lock from the read of the files until
+the engine has the new items, so two reloads at the same time load in turn
+and the files read last are the ones that run. Every parse error, a plain
+`ValueError` from a value parser or from YAML included, becomes a
+`ConfigError` with the file name. The Telegram bot starts last in
+`__start__`, so it never answers for a supervisor whose start failed.
 
 ### New format
 
