@@ -173,15 +173,23 @@ class Engine:
                 "; ".join(messages),
                 len(item.responses),
             )
-            self.run_responses(item)
+            self.run_responses(item, stoppable=True)
         self.store.update_item(item.name, status, changed=should_run, now=now)
         return status
 
-    def run_responses(self, item: ChecklistItem) -> bool:
+    def run_responses(self, item: ChecklistItem, stoppable: bool = False) -> bool:
         """Run an item's responses, honoring its ``on_error`` policy.
-        Returns True when every response succeeded."""
+        Returns True when every response succeeded.
+
+        ``stoppable`` is for the automatic path: ``must_stop`` is read before
+        each response, and when it is set the item ends with
+        CheckAbortedError, so a stop ends the item that runs.  A manual run
+        does not read it: ``must_stop`` stays set while the checklist is
+        stopped, and a manual run must still work then."""
         all_ok = True
         for response in item.responses:
+            if stoppable and self.must_stop.is_set():
+                raise CheckAbortedError(f"aborted while running {item.name!r}")
             self._notify(self.observer.response_begin, item, response)
             ok = True
             try:

@@ -274,6 +274,13 @@ person who stopped it knowing, so `/info` shows how long it has lasted
 instead. A chimera restart starts the checklist again with every item as in
 its file.
 
+A stop also ends the automatic item that runs when it comes: the engine
+reads `must_stop` before each response and ends the item there, also after
+an `ask_operator` answer. The item is not recorded as done, so after a start
+it runs again from its first response if its conditions still hold. A
+manual `run_action` (`/run`) does not read `must_stop`, so it still works
+while the checklist is stopped.
+
 Commands are only accepted from the configured chat ids (the legacy bot
 accepted `/run` from anyone). No telegram import happens unless a token is
 configured.
