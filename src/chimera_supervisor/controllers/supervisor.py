@@ -305,6 +305,10 @@ class Supervisor(ChimeraObject):
         if not self._running:
             return
         with self._cycle_lock:
+            # test again: a stop that came while this thread waited for the
+            # lock set must_stop, and run_cycle() clears it
+            if not self._running:
+                return
             try:
                 self.engine.run_cycle()
             except CheckAbortedError:
@@ -316,6 +320,10 @@ class Supervisor(ChimeraObject):
         if not self._running:
             return
         with self._safety_lock:
+            # test again: a stop that came while this thread waited for the
+            # lock set must_stop, and run_cycle() clears it
+            if not self._running:
+                return
             try:
                 self.safety_engine.run_cycle()
             except CheckAbortedError:
@@ -329,7 +337,16 @@ class Supervisor(ChimeraObject):
             item.name,
             ", ".join(response.kind for response in responses),
         )
-        self._queue(lambda: self.engine.run_responses(item, responses))
+        self._queue(lambda: self._run_handed_off(item, responses))
+
+    def _run_handed_off(self, item: ChecklistItem, responses: list[Action]) -> None:
+        """Run on the main loop the responses that a safety item handed off.
+        They are the end of an automatic item, so a stop ends them before
+        the next response."""
+        try:
+            self.engine.run_responses(item, responses, stoppable=True)
+        except CheckAbortedError:
+            self.log.info("[%s] handed-off responses stopped", item.name)
 
     def _queue(self, job: Callable[[], None]) -> None:
         """Put a job on the queue of the main loop, and wake it."""
@@ -630,6 +647,11 @@ class Supervisor(ChimeraObject):
 
     def start_checklist(self) -> bool:
         self._running = True
+        # a start ends the stop: the main loop runs its jobs before its next
+        # cycle clears must_stop, and a must_stop left from the stop would
+        # end the responses that the safety loop hands off after the start
+        self.engine.must_stop.clear()
+        self.safety_engine.must_stop.clear()
         return True
 
     def stop_checklist(self) -> bool:
@@ -704,7 +726,20 @@ class Supervisor(ChimeraObject):
         on the bus dispatch pool; running responses (which issue further bus
         requests) inline there can exhaust the pool and deadlock the bus."""
         self.log.info("hook %r: queued for the main loop", name)
-        self._queue(lambda: self._run_item(name, report=False))
+        self._queue(lambda: self._hook(name))
+
+    def _hook(self, name: str) -> None:
+        """Run an event hook on the main loop, unless the checklist is
+        stopped or the item is inactive: a hook runs by itself, like an
+        automatic item.  The test runs when the main loop takes the job, so
+        a stop that comes while the hook waits on the queue also skips it."""
+        item = self.engine.item(name)
+        if not self._running:
+            self.log.warning("hook %r skipped: the checklist is stopped", name)
+        elif item is not None and not item.active:
+            self.log.warning("hook %r skipped: the item is inactive", name)
+        else:
+            self._run_item(name, report=False)
 
     def _watch_tracking_stopped(self, status):
         # status OK is deliberately NOT broadcast: the scheduler stops

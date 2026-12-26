@@ -4,10 +4,12 @@
 import datetime
 import logging
 
+import pytest
 import yaml
 
 from chimera_supervisor.core import checklist
 from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.exceptions import CheckAbortedError
 from chimera_supervisor.persistence.state import StateStore
 
 from .fakes import make_context
@@ -786,3 +788,90 @@ procedure:
     assert engine.deadline(long_script) == 20 * 60 + 60
     assert engine.deadline(short_script) == 900.0
     assert engine.deadline(notify) == 900.0
+
+
+OPEN_UP = """
+open_up:
+  conditions:
+    - condition: time
+      after: sunset
+  responses:
+    - action: notify
+      message: first
+    - action: notify
+      message: second
+"""
+
+
+def test_a_stop_during_a_response_ends_the_item():
+    engine, ctx = make_engine(OPEN_UP)
+    store_status(ctx, "open_up", False)
+    broadcast = ctx.notifier.broadcast
+
+    def stop_during(message):
+        broadcast(message)
+        engine.abort()  # the checklist is stopped while this response runs
+
+    ctx.notifier.broadcast = stop_during
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    assert ctx.notifier.messages == ["first"]
+    # the item did not finish, so the next cycle runs it again from the start
+    assert ctx.flags.item_status("open_up") is False
+
+    ctx.notifier.broadcast = broadcast
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["first", "first", "second"]
+
+
+def test_a_yes_that_comes_after_a_stop_runs_no_response():
+    engine, ctx = make_engine(
+        """
+open_up:
+  conditions:
+    - condition: ask_operator
+      question: open the dome?
+  responses:
+    - action: notify
+      message: opening
+"""
+    )
+    store_status(ctx, "open_up", False)
+
+    def yes_after_a_stop(question, timeout):
+        engine.abort()  # the checklist is stopped while the question is open
+        return "yes"
+
+    ctx.notifier.ask = yes_after_a_stop
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    assert "opening" not in ctx.notifier.messages
+
+
+def test_a_stop_during_a_safety_response_hands_nothing_off():
+    engine, ctx = make_engine(SAFETY_CLOSE_WITH_PHOTO.format(on_error="continue"))
+    handed = []
+    engine.hand_off = lambda item, responses: handed.append(responses)
+    dome = ctx.domes[0]
+    close_slit = dome.close_slit
+
+    def stop_during_the_close():
+        close_slit()
+        engine.abort()
+
+    dome.close_slit = stop_during_the_close
+    dome.slit_open = True
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+    assert "closed" not in ctx.notifier.messages
+    assert handed == []
+
+
+def test_a_manual_run_ignores_a_stop():
+    # must_stop stays set while the checklist is stopped, and /run must work
+    engine, ctx = make_engine(OPEN_UP)
+    engine.abort()
+
+    assert engine.run_action("open_up") is True
+    assert ctx.notifier.messages == ["first", "second"]

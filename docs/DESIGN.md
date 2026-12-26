@@ -389,6 +389,18 @@ that takes long never delays a safety item.
 - Each loop logs when it starts and when it stops. An exception that
   escapes a cycle is logged, the first one of a series is broadcast, and
   the loop starts again after 10 s. `stop_checklist` pauses both loops.
+  Each loop tests that the checklist runs again after it takes its lock,
+  so a stop that comes while a loop waits for the lock runs no cycle. A
+  stop also ends the automatic item that runs: the engine reads
+  `must_stop` before each response and before the hand-off, also after an
+  `ask_operator` answer, and the main loop reads it before each response
+  that a safety item handed off. The item is not recorded as done, so
+  after a start it runs again from its first response if its conditions
+  still hold. `start_checklist` clears `must_stop`. A run by name
+  (`/run`) does not read it, so it still works while the checklist is
+  stopped. An event hook on the queue is skipped, and the skip is logged,
+  when the checklist is stopped or the item is inactive at the time the
+  main loop takes it.
 - After each cycle that ends without an exception, a loop rewrites its
   heartbeat file, `<heartbeat_file>.safety` or `<heartbeat_file>.main`
   (`Loop.beat`), so that a check outside chimera finds a loop that died

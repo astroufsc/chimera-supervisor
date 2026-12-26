@@ -302,7 +302,7 @@ class Engine:
                 "; ".join(messages),
                 len(item.responses),
             )
-            if not self.run_responses(item):
+            if not self.run_responses(item, stoppable=True):
                 # not done: the stored status stays, so the item fires again
                 # after its backoff while its conditions hold
                 self._responses_failed(item, retry, now)
@@ -342,13 +342,22 @@ class Engine:
         )
 
     def run_responses(
-        self, item: ChecklistItem, responses: list[Action] | None = None
+        self,
+        item: ChecklistItem,
+        responses: list[Action] | None = None,
+        stoppable: bool = False,
     ) -> bool:
         """Run an item's responses (or ``responses``, some of them), honoring
         its ``on_error`` policy.  With a ``hand_off``, the responses not in
         SAFETY_RESPONSES go to it after the others, unless ``on_error: abort``
         stopped the list.  Returns True when every response run here
-        succeeded."""
+        succeeded.
+
+        ``stoppable`` is for the automatic path: ``must_stop`` is read before
+        each response and before the hand-off, and when it is set the item
+        ends with CheckAbortedError, so a stop ends the item that runs.  A
+        manual run does not read it: ``must_stop`` stays set while the
+        checklist is stopped, and a manual run must still work then."""
         if responses is None:
             responses = item.responses
         later: list[Action] = []
@@ -357,6 +366,8 @@ class Engine:
             responses = [r for r in responses if r.kind in SAFETY_RESPONSES]
         all_ok = True
         for response in responses:
+            if stoppable and self.must_stop.is_set():
+                raise CheckAbortedError(f"aborted while running {item.name!r}")
             self._notify(self.observer.response_begin, item, response)
             ok = True
             try:
@@ -378,6 +389,8 @@ class Engine:
                     )
                     return False
         if later:
+            if stoppable and self.must_stop.is_set():
+                raise CheckAbortedError(f"aborted while running {item.name!r}")
             try:
                 self.hand_off(item, later)
             except Exception:

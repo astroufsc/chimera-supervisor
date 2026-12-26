@@ -441,6 +441,11 @@ matching chimera event arrives, on the queue of the main loop:
   ``OBJECT_TOO_LOW`` (the 1.x behavior of force-restarting robobs is gone;
   define this item to choose the reaction).
 
+A hook runs by itself, like an automatic item: it is skipped, and the skip
+is logged, while the checklist is stopped (``chimera-supervisor stop``) or
+while the item is inactive (``active: false``, or deactivated by an
+operator).
+
 The chimera events also feed broadcasts (a park, an unpark, an abnormal
 tracking stop, a program in error). They change no flag.
 
