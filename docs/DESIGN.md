@@ -260,6 +260,8 @@ supervisor logic:
   (python-telegram-bot ≥ 21, asyncio in a daemon thread). `broadcast` and
   `broadcast_photo` only queue and return at once; a sender thread delivers
   the queue while the bot runs, and reads each photo when it sends it. When
+  Telegram refuses a message with 429 (flood control), the sender waits as
+  long as Telegram asks and sends the same message again. When
   the bot fails to start, or its polling task ends, its thread starts a new
   bot after 5 s, doubling with each failure in a row up to 5 min, and logs
   only the first failure of a row as an error. A future

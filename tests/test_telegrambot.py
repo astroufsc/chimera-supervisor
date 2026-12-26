@@ -30,13 +30,23 @@ class FakeBot:
         #: send_photo waits for this, to stand for a slow Telegram
         self.photo_gate = threading.Event()
         self.photo_gate.set()
+        #: numbers (from 1) of the send calls that Telegram refuses with a 429
+        self.flooded: set[int] = set()
+        self.calls = 0
+
+    def _flood_control(self):
+        self.calls += 1
+        if self.calls in self.flooded:
+            raise telegram.error.RetryAfter(datetime.timedelta(seconds=0.2))
 
     async def send_message(self, chat_id, text, reply_markup=None):
+        self._flood_control()
         self.sent.append(("text", chat_id, text))
 
     async def send_photo(self, chat_id, photo, caption=None):
         while not self.photo_gate.is_set():
             await asyncio.sleep(0.01)
+        self._flood_control()
         self.sent.append(("photo", chat_id, photo, caption))
 
 
@@ -367,3 +377,23 @@ def test_a_rejected_token_does_not_reach_the_log(
     errors = [r for r in ours if r.levelno >= logging.ERROR]
     assert len(errors) == 1
     assert "InvalidToken" in errors[0].getMessage()
+
+
+def test_a_message_refused_with_429_goes_out_after_the_wait(make_notifier, tmp_path):
+    photo = tmp_path / "allsky.jpg"
+    photo.write_bytes(b"jpeg bytes")
+    app = FakeApplication()
+    # the second text to the second chat, and the photo to the second chat
+    app.bot.flooded = {4, 9}
+    notifier = make_notifier(app)
+    for text in ("one", "two", "three"):
+        notifier.broadcast(text)
+    notifier.broadcast_photo(str(photo), "all-sky now")
+    started = time.monotonic()
+    notifier.start()
+
+    assert wait_for(lambda: len(app.bot.sent) == 4 * len(CHATS))
+    assert time.monotonic() - started >= 0.4, "it did not wait as Telegram asked"
+    assert app.bot.sent == [
+        ("text", chat, text) for text in ("one", "two", "three") for chat in CHATS
+    ] + [("photo", chat, b"jpeg bytes", "all-sky now") for chat in CHATS]

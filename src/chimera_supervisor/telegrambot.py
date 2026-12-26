@@ -294,12 +294,35 @@ class TelegramNotifier:
                 self._send_photo(outgoing.photo, outgoing.text)
                 continue
             for chat_id in self._broadcast_ids:
-                try:
-                    self._submit(
-                        self._app.bot.send_message(chat_id=chat_id, text=outgoing.text)
-                    )
-                except Exception:
-                    self.log.exception("could not broadcast to %s", chat_id)
+                self._send("send_message", chat_id, text=outgoing.text)
+
+    def _send(self, method: str, chat_id: int, timeout: float = 30.0, **kwargs) -> None:
+        """Call the bot ``method`` for one chat from the sender thread.
+
+        When Telegram refuses with 429 (flood control, as after an outage
+        when the whole queue goes out), wait as long as it asks and send the
+        same message again: a dropped message would be one of the newest.
+        """
+        while True:
+            try:
+                call = getattr(self._app.bot, method)(chat_id=chat_id, **kwargs)
+                self._submit(call, timeout=timeout)
+                return
+            except telegram.error.RetryAfter as error:
+                # an int, or a timedelta when PTB_TIMEDELTA is set
+                wait = error.retry_after
+                if isinstance(wait, datetime.timedelta):
+                    wait = wait.total_seconds()
+                self.log.warning(
+                    "telegram flood control: sending to %s again in %.0f s",
+                    chat_id,
+                    wait,
+                )
+                if self._stopping.wait(wait):
+                    return
+            except Exception:
+                self.log.exception("could not send to %s", chat_id)
+                return
 
     def _send_photo(self, url: str, message: str) -> None:
         # observatory cameras live on the local network, so fetch the image
@@ -321,15 +344,13 @@ class TelegramNotifier:
             self.broadcast(f"Could not fetch photo from {url}\n{message}")
             return
         for chat_id in self._broadcast_ids:
-            try:
-                self._submit(
-                    self._app.bot.send_photo(
-                        chat_id=chat_id, photo=payload, caption=message or None
-                    ),
-                    timeout=60,
-                )
-            except Exception:
-                self.log.exception("could not send photo to %s", chat_id)
+            self._send(
+                "send_photo",
+                chat_id,
+                timeout=60,
+                photo=payload,
+                caption=message or None,
+            )
 
     @staticmethod
     def _is_private_host(host: str) -> bool:
