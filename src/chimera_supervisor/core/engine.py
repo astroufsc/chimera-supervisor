@@ -25,6 +25,11 @@ from chimera_supervisor.core.exceptions import (
 )
 from chimera_supervisor.persistence.state import StateStore
 
+#: cycles to wait after the first, second, third and every later failed try
+RETRY_CYCLES = (1, 2, 4, 8)
+#: the longest wait between two tries, whatever the cycle period
+RETRY_MAX_WAIT = datetime.timedelta(minutes=10)
+
 
 @dataclass
 class Observer:
@@ -53,6 +58,24 @@ class _StoreMemory:
 
 
 @dataclass
+class _Retry:
+    """The failure streak of an item whose responses failed."""
+
+    last_try: datetime.datetime
+    failures: int = 1
+    #: cycles since the last try in which the item would have fired
+    waited: int = 0
+
+    def wait_cycles(self) -> int:
+        return RETRY_CYCLES[min(self.failures, len(RETRY_CYCLES)) - 1]
+
+    def due(self, now: datetime.datetime) -> bool:
+        return (
+            self.waited >= self.wait_cycles() or now - self.last_try >= RETRY_MAX_WAIT
+        )
+
+
+@dataclass
 class Engine:
     ctx: Context
     store: StateStore
@@ -63,6 +86,10 @@ class Engine:
         self.items: list[ChecklistItem] = []
         self.must_stop = threading.Event()
         self._alerted: set[str] = set()
+        #: item name -> reason of its unknown result, as last logged
+        self._unknown: dict[str, str] = {}
+        #: item name -> failure streak, for the items whose responses failed
+        self._retries: dict[str, _Retry] = {}
 
     # ------------------------------------------------------------------
 
@@ -73,6 +100,10 @@ class Engine:
             raise ValueError(f"duplicate checklist item names: {sorted(duplicates)}")
         self.items = list(items)
         self.store.prune_items(names)
+        # A `for:` streak counts only time that this engine saw hold. The
+        # stored start times also follow the condition index, which a reload
+        # can shift. So every streak starts again at a load.
+        self.store.clear_streaks()
         self.log.info(
             "checklist loaded: %d item(s) (%d automatic)",
             len(self.items),
@@ -95,6 +126,10 @@ class Engine:
         :meth:`manual_items` returns except those marked ``menu: false``."""
         return [item.name for item in self.items if item.in_menu]
 
+    def safety_items(self) -> list[str]:
+        """The items marked ``safety: true``."""
+        return [item.name for item in self.items if item.safety]
+
     # ------------------------------------------------------------------
 
     def run_cycle(self) -> None:
@@ -112,13 +147,15 @@ class Engine:
             except Exception:
                 self.log.exception("error evaluating item %r", item.name)
 
-    def evaluate_item(self, item: ChecklistItem) -> bool:
+    def evaluate_item(self, item: ChecklistItem) -> bool | None:
         """Evaluate one item's conditions and, when they pass and the item's
         run policy says so, fire its responses.  Returns the aggregate
-        condition status."""
+        condition status: False when a condition fails, otherwise None
+        (unknown) when a condition is unknown, otherwise True."""
         now = self.ctx.utcnow()
-        status = True
+        status: bool | None = True
         messages = []
+        unknown = []
 
         for index, condition in enumerate(item.conditions):
             if self.must_stop.is_set():
@@ -129,17 +166,19 @@ class Engine:
                     self.ctx, _StoreMemory(self.store, item.name, index)
                 )
             except RoleUnavailableError as e:
-                # never quiet: an unresolved role turns every guard over it
-                # into a False, which DISABLES close-down items instead of
-                # firing them. Say so on the operator channel, not just here.
-                self.log.error("[%s] %s: %s", item.name, condition.kind, e)
+                # never quiet: an unresolved role makes every condition over
+                # it unknown, so the normal items over it stop firing. Say so
+                # on the operator channel, not just in the log.
                 self._alert(f"[{item.name}] {condition.kind}: {e}")
-                result = Result(False, str(e))
+                result = Result(None, str(e))
             except Exception as e:
-                self.log.exception(
-                    "condition %s of %r failed", condition.kind, item.name
+                self.log.debug(
+                    "condition %s of %r failed",
+                    condition.kind,
+                    item.name,
+                    exc_info=True,
                 )
-                result = Result(False, f"condition error: {e!r}")
+                result = Result(None, f"condition error: {e!r}")
             self._notify(self.observer.check_complete, item, condition, result)
             self.log.debug(
                 "[%s] %s: %s — %s",
@@ -149,7 +188,12 @@ class Engine:
                 result.message,
             )
             messages.append(result.message)
-            if not result.passed:
+            if result.passed is None:
+                # unknown does not stop the item: a later failure still
+                # decides it
+                status = None
+                unknown.append(f"{condition.kind}: {result.message}")
+            elif not result.passed:
                 status = False
                 # short-circuit the VERDICT, but never the timers: everything
                 # after this point is skipped, so give each skipped condition
@@ -160,22 +204,81 @@ class Engine:
                     later.reset(_StoreMemory(self.store, item.name, skipped))
                 break
 
-        previous = self.store.item_status(item.name)
-        should_run = status and (item.run == "always" or previous is not True)
-        changed = previous is None or previous != status
+        self._log_unknown(item, status, unknown)
+        if status is None and not item.safety:
+            # a normal item keeps its stored status, so an error neither
+            # fires it nor arms it again
+            return None
 
-        if changed:
-            self._notify(self.observer.item_status_changed, item, status)
+        # a safety item counts an unknown result as a pass
+        passed = status is not False
+        previous = self.store.item_status(item.name)
+        if item.run == "always":
+            should_run = passed
+        elif previous is None:
+            # first sight: a normal item records its status without firing
+            should_run = passed and item.safety
+        else:
+            should_run = passed and not previous
+
+        retry = self._retries.get(item.name)
+        if not passed:
+            # the conditions stopped holding: the failure streak ends
+            self._retries.pop(item.name, None)
+            retry = None
+        elif should_run and retry is not None:
+            retry.waited += 1
+            if not retry.due(now):
+                return status
+
+        if previous != passed and retry is None:
+            self._notify(self.observer.item_status_changed, item, passed)
         if should_run:
             self.log.info(
-                "[%s] conditions passed (%s); running %d response(s)",
+                "[%s] conditions %s (%s); running %d response(s)",
                 item.name,
+                "passed" if status else "unknown in a safety item",
                 "; ".join(messages),
                 len(item.responses),
             )
-            self.run_responses(item)
-        self.store.update_item(item.name, status, changed=should_run, now=now)
+            if not self.run_responses(item):
+                # not done: the stored status stays, so the item fires again
+                # after its backoff while its conditions hold
+                self._responses_failed(item, retry, now)
+                return status
+            if retry is not None:
+                del self._retries[item.name]
+                message = (
+                    f"[{item.name}] responses succeeded again "
+                    f"(failed tries before: {retry.failures})"
+                )
+                self.log.info(message)
+                self._broadcast(message)
+        self.store.update_item(item.name, passed, changed=should_run, now=now)
         return status
+
+    def _responses_failed(
+        self, item: ChecklistItem, retry: _Retry | None, now: datetime.datetime
+    ) -> None:
+        """Start or extend the failure streak of an item.  The first failure
+        of a streak is broadcast; the later ones are only logged."""
+        if retry is None:
+            retry = self._retries[item.name] = _Retry(last_try=now)
+            self._broadcast(
+                f"[{item.name}] a response failed; the item runs again "
+                "after a backoff while its conditions hold"
+            )
+        else:
+            retry.failures += 1
+            retry.waited = 0
+            retry.last_try = now
+        self.log.warning(
+            "[%s] responses failed (%d in a row); next try in %d cycle(s), at most %s",
+            item.name,
+            retry.failures,
+            retry.wait_cycles(),
+            RETRY_MAX_WAIT,
+        )
 
     def run_responses(self, item: ChecklistItem) -> bool:
         """Run an item's responses, honoring its ``on_error`` policy.
@@ -231,6 +334,10 @@ class Engine:
         if message in self._alerted:
             return
         self._alerted.add(message)
+        self._broadcast(message)
+
+    def _broadcast(self, message: str) -> None:
+        """Best-effort operator notification."""
         notifier = getattr(self.ctx, "notifier", None)
         if notifier is None:
             return
@@ -238,6 +345,26 @@ class Engine:
             notifier.broadcast(message)
         except Exception:
             self.log.exception("could not broadcast engine alert")
+
+    def _log_unknown(
+        self, item: ChecklistItem, status: bool | None, reasons: list[str]
+    ) -> None:
+        """Log an unknown result when it starts or its reason changes, and
+        once when the item's result is known again, not on every cycle."""
+        if status is None:
+            reason = "; ".join(reasons)
+            if self._unknown.get(item.name) != reason:
+                self._unknown[item.name] = reason
+                self.log.warning(
+                    "[%s] result unknown (%s); %s",
+                    item.name,
+                    reason,
+                    "a safety item counts it as a pass"
+                    if item.safety
+                    else "keeping the stored status",
+                )
+        elif self._unknown.pop(item.name, None) is not None:
+            self.log.info("[%s] result known again", item.name)
 
     @staticmethod
     def _notify(callback, *args) -> None:

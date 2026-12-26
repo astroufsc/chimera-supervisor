@@ -6,11 +6,6 @@
 # sunrise_twilight_end    12-22 07:18 UT  12-22 04:18 local
 # sunrise                 12-22 08:15 UT  12-22 05:15 local
 12-21 15:00 UT  12-21 12:00 local  sun  +89.1  lock_dome_on_sunrise
-12-21 15:00 UT  12-21 12:00 local  sun  +89.1  opop_refresh
-12-21 15:00 UT  12-21 12:00 local  sun  +89.1  make_queue
-12-21 15:00 UT  12-21 12:00 local  sun  +89.1  ssa_refresh
-12-21 15:00 UT  12-21 12:00 local  sun  +89.1  weather_station_ok
-12-21 15:00 UT  12-21 12:00 local  sun  +89.1  aag_station_ok
 12-21 15:30 UT  12-21 12:30 local  sun  +83.1  park_telescope_after_flats
 12-21 18:47 UT  12-21 15:47 local  sun  +38.2  test_lamp_on_evening
 12-21 18:53 UT  12-21 15:53 local  sun  +36.9  test_lamp_off_evening

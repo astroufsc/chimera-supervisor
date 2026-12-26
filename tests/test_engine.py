@@ -2,11 +2,13 @@
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
 import datetime
+import logging
 
 import yaml
 
 from chimera_supervisor.core import checklist
 from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.persistence.state import StateStore
 
 from .fakes import make_context
 
@@ -16,6 +18,15 @@ def make_engine(document, ctx=None):
     engine = Engine(ctx=ctx, store=ctx.flags)
     engine.load(checklist.parse_document(yaml.safe_load(document), "test"))
     return engine, ctx
+
+
+def store_status(ctx, name, status):
+    """Give an item a stored status, as an earlier cycle would."""
+    ctx.flags.update_item(name, status, changed=False, now=ctx.utcnow())
+
+
+def fail(*args):
+    raise TimeoutError("no answer")
 
 
 CLOSE_ON_DEW = """
@@ -37,9 +48,13 @@ close_on_dew:
 def test_responses_fire_only_on_status_change():
     engine, ctx = make_engine(CLOSE_ON_DEW)
     dome = ctx.domes[0]
-    dome.slit_open = True
     ctx.weather_stations[0].values.update(temperature=10.0, dew_point=8.0)
 
+    # the first cycle records the status (slit closed: False)
+    engine.run_cycle()
+    assert dome.calls == []
+
+    dome.slit_open = True
     engine.run_cycle()
     assert dome.calls == ["close_slit"]
     assert ctx.flags.has_key("dome", "dew")
@@ -94,8 +109,10 @@ open_up:
       message: should not happen
 """
     engine, ctx = make_engine(document)
+    store_status(ctx, "open_up", False)
     # site flag UNSET -> open_slit raises ActionError -> abort
     engine.run_cycle()
+    assert ctx.domes[0].calls == []
     assert "should not happen" not in ctx.notifier.messages
 
 
@@ -112,6 +129,7 @@ close_down:
       message: kept going
 """
     engine, ctx = make_engine(document)
+    store_status(ctx, "close_down", False)
     ctx.robobs.clear()  # robobs action fails: none configured
     engine.run_cycle()
     assert "kept going" in ctx.notifier.messages
@@ -180,42 +198,193 @@ on_scheduler_error:
     assert "program failed" in ctx.notifier.messages
 
 
+def test_safety_items_lists_the_marked_items():
+    document = """
+close:
+  safety: true
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: dome
+      do: close_slit
+procedure:
+  responses:
+    - action: notify
+      message: hi
+"""
+    engine, _ = make_engine(document)
+    assert engine.safety_items() == ["close"]
+
+
 def test_run_action_unknown_item():
     engine, _ = make_engine("x:\n  responses:\n    - action: stop_all\n")
     assert engine.run_action("nope") is False
 
 
-def test_duration_condition_state_survives_engine_reload():
-    document = """
-reopen:
+def test_condition_crash_is_unknown_and_keeps_the_stored_status():
+    engine, ctx = make_engine(CLOSE_ON_DEW)
+    ctx.weather_stations[0].values.update(temperature=10.0, dew_point=8.0)
+    ctx.domes.clear()  # the dome condition raises
+    engine.run_cycle()  # must not raise
+    assert ctx.flags.item_status("close_on_dew") is None
+
+    store_status(ctx, "close_on_dew", False)
+    before = ctx.flags.item_times("close_on_dew")
+    advance(ctx, minutes=1)
+    engine.run_cycle()
+    assert ctx.flags.item_status("close_on_dew") is False
+    assert ctx.flags.item_times("close_on_dew") == before
+
+
+def test_a_raising_condition_gives_an_unknown_result():
+    engine, ctx = make_engine(CLOSE_ON_DEW)
+    ctx.weather_stations[0].values.update(temperature=10.0, dew_point=8.0)
+    ctx.domes[0].is_slit_open = fail
+    results = []
+    engine.observer.check_complete = lambda item, cond, res: results.append(res)
+    assert engine.evaluate_item(engine.item("close_on_dew")) is None
+    assert results[0].passed is None
+    assert "TimeoutError" in results[0].message
+
+
+TIME_ONLY = """
+evening:
   conditions:
-    - condition: wind_speed
-      below: 10
-      for: 1h
+    - condition: dome
+      slit: closed
+    - condition: time
+      after: sunset
   responses:
-    - action: unlock
-      instrument: dome
-      key: wind
+    - action: notify
+      message: evening
+"""
+
+
+def test_unknown_neither_fires_a_normal_item_nor_arms_it_again():
+    engine, ctx = make_engine(TIME_ONLY)
+    store_status(ctx, "evening", True)  # it fired already
+    ctx.domes[0].is_slit_open = fail
+    engine.run_cycle()
+    assert ctx.flags.item_status("evening") is True
+
+    del ctx.domes[0].is_slit_open  # the read works again
+    engine.run_cycle()
+    assert ctx.notifier.messages == []
+
+
+def test_unknown_does_not_fire_an_armed_normal_item():
+    engine, ctx = make_engine(TIME_ONLY)
+    store_status(ctx, "evening", False)
+    ctx.domes[0].is_slit_open = fail
+    engine.run_cycle()
+    assert ctx.notifier.messages == []
+    assert ctx.flags.item_status("evening") is False
+
+
+def test_a_failure_after_an_unknown_condition_fails_the_item():
+    document = """
+evening:
+  conditions:
+    - condition: dome
+      slit: closed
+    - condition: time
+      before: sunset
+  responses:
+    - action: notify
+      message: evening
 """
     engine, ctx = make_engine(document)
-    ctx.weather_stations[0].values["wind_speed"] = 5.0
-    engine.run_cycle()  # starts the clock, persisted in the store
-
-    # simulate a restart: new engine over the same store
-    engine2 = Engine(ctx=ctx, store=ctx.flags)
-    engine2.load(checklist.parse_document(yaml.safe_load(document), "test"))
-    assert ctx.flags.get_since("reopen", 0) is not None
+    ctx.domes[0].is_slit_open = fail
+    assert engine.evaluate_item(engine.item("evening")) is False
+    assert ctx.flags.item_status("evening") is False
 
 
-def test_condition_crash_counts_as_failed():
-    engine, ctx = make_engine(CLOSE_ON_DEW)
-    ctx.domes[0].slit_open = True
-    ctx.weather_stations.clear()  # dew_gap: no stations -> fail-safe True? no:
-    # bare threshold with no stations at all -> stale rule (True); make the
-    # dome check crash instead to exercise the exception path
+SAFETY_CLOSE = """
+close:
+  safety: true
+  conditions:
+    - condition: dome
+      slit: open
+    - condition: time
+      after: sunset
+  responses:
+    - action: notify
+      message: closing
+    - action: dome
+      do: close_slit
+"""
+
+
+def test_a_safety_item_counts_unknown_as_a_pass():
+    engine, ctx = make_engine(SAFETY_CLOSE)
+    store_status(ctx, "close", False)
+    ctx.domes[0].is_slit_open = fail
+    engine.run_cycle()
+    assert ctx.notifier.messages[0] == "closing"
+
+
+def test_a_safety_item_fires_on_an_unresolved_role_and_alerts():
+    engine, ctx = make_engine(SAFETY_CLOSE)
     ctx.domes.clear()
-    engine.run_cycle()  # must not raise
-    assert ctx.flags.item_status("close_on_dew") is False
+    engine.run_cycle()
+    assert "closing" in ctx.notifier.messages
+    assert any("no instrument resolved" in m for m in ctx.notifier.messages)
+
+
+def test_first_sight_records_a_normal_item_without_firing():
+    engine, ctx = make_engine(TIME_ONLY)
+    engine.run_cycle()
+    assert ctx.notifier.messages == []
+    assert ctx.flags.item_status("evening") is True
+
+    engine.run_cycle()
+    assert ctx.notifier.messages == []
+
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    ctx.domes[0].slit_open = False
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["evening"]
+
+
+def test_first_sight_fires_a_safety_item():
+    engine, ctx = make_engine(SAFETY_CLOSE)
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert ctx.domes[0].calls == ["close_slit"]
+
+
+def test_first_sight_does_not_change_run_always():
+    document = """
+keep_closing:
+  run: always
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: notify
+      message: closing again
+"""
+    engine, ctx = make_engine(document)
+    ctx.domes[0].slit_open = True
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["closing again"]
+
+
+def test_an_unknown_result_is_logged_once_per_change(caplog):
+    engine, ctx = make_engine(TIME_ONLY)
+    ctx.domes[0].is_slit_open = fail
+    with caplog.at_level(logging.INFO, logger=engine.log.name):
+        engine.run_cycle()
+        engine.run_cycle()
+        del ctx.domes[0].is_slit_open
+        engine.run_cycle()
+        engine.run_cycle()
+    unknown = [r for r in caplog.records if "result unknown" in r.getMessage()]
+    assert len(unknown) == 1
+    assert "TimeoutError('no answer')" in unknown[0].getMessage()
+    assert sum("known again" in r.getMessage() for r in caplog.records) == 1
 
 
 GATED_FOR = """
@@ -274,3 +443,227 @@ def test_for_timer_does_not_accumulate_behind_a_failing_condition():
     advance(ctx, minutes=2)
     engine.run_cycle()
     assert dome.calls == ["close_slit"]
+
+
+FAILING_CLOSE = """
+close:
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: dome
+      do: close_slit
+    - action: notify
+      message: closed
+"""
+
+
+def failing_close(ctx):
+    """Make the dome refuse to close; return the list of its tries."""
+    tries = []
+
+    def close_slit():
+        tries.append(ctx.utcnow())
+        raise TimeoutError("no answer")
+
+    ctx.domes[0].close_slit = close_slit
+    return tries
+
+
+def cycles_with_tries(engine, ctx, tries, cycles, **step):
+    """Run cycles, moving the clock by ``step``; return the cycle numbers
+    (from 1) in which the item tried its responses."""
+    tried = []
+    for cycle in range(1, cycles + 1):
+        count = len(tries)
+        engine.run_cycle()
+        if len(tries) > count:
+            tried.append(cycle)
+        advance(ctx, **step)
+    return tried
+
+
+def test_a_failed_close_fires_again_after_the_backoff():
+    engine, ctx = make_engine(FAILING_CLOSE)
+    store_status(ctx, "close", False)
+    ctx.domes[0].slit_open = True
+    tries = failing_close(ctx)
+    tried = cycles_with_tries(engine, ctx, tries, 24, seconds=10)
+    # waits of 1, 2, 4 and then 8 cycles
+    assert tried == [1, 2, 4, 8, 16, 24]
+    # on_error: continue ran the notify, but the item is not done
+    assert ctx.notifier.messages.count("closed") == 6
+    assert ctx.flags.item_status("close") is False
+
+
+def test_the_backoff_is_at_most_ten_minutes():
+    engine, ctx = make_engine(FAILING_CLOSE)
+    store_status(ctx, "close", False)
+    ctx.domes[0].slit_open = True
+    tries = failing_close(ctx)
+    tried = cycles_with_tries(engine, ctx, tries, 13, minutes=4)
+    # after the third failure, 3 cycles of 4 min pass the 10 min limit
+    assert tried == [1, 2, 4, 7, 10, 13]
+
+
+def test_a_failure_streak_alerts_once_and_once_more_on_success():
+    engine, ctx = make_engine(FAILING_CLOSE)
+    store_status(ctx, "close", False)
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    tries = failing_close(ctx)
+    cycles_with_tries(engine, ctx, tries, 8, seconds=10)
+    assert len(tries) == 4
+    failed = [m for m in ctx.notifier.messages if "a response failed" in m]
+    assert len(failed) == 1
+
+    del dome.close_slit  # the dome closes again
+    cycles_with_tries(engine, ctx, tries, 9, seconds=10)
+    assert dome.calls == ["close_slit"]
+    succeeded = [m for m in ctx.notifier.messages if "succeeded again" in m]
+    assert succeeded == ["[close] responses succeeded again (failed tries before: 4)"]
+    assert ctx.flags.item_status("close") is False  # slit closed now
+
+    # a new streak alerts again
+    dome.slit_open = True
+    tries = failing_close(ctx)
+    engine.run_cycle()
+    failed = [m for m in ctx.notifier.messages if "a response failed" in m]
+    assert len(failed) == 2
+
+
+def test_success_clears_the_backoff():
+    document = """
+start_robobs:
+  run: always
+  conditions:
+    - condition: time
+      after: sunset
+  responses:
+    - action: robobs
+      do: start
+"""
+    engine, ctx = make_engine(document)
+    tries = []
+    engine.observer.response_begin = lambda item, response: tries.append(item)
+    robobs = ctx.robobs.pop()  # the start fails with no robobs
+    assert cycles_with_tries(engine, ctx, tries, 4, seconds=10) == [1, 2, 4]
+    ctx.robobs.append(robobs)
+    assert cycles_with_tries(engine, ctx, tries, 6, seconds=10) == [4, 5, 6]
+    assert engine._retries == {}
+
+    # the next failure is a first failure again: retried in the next cycle
+    ctx.robobs.clear()
+    assert cycles_with_tries(engine, ctx, tries, 2, seconds=10) == [1, 2]
+
+
+def test_the_backoff_clears_when_the_conditions_stop_holding():
+    engine, ctx = make_engine(FAILING_CLOSE)
+    store_status(ctx, "close", False)
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    tries = failing_close(ctx)
+    cycles_with_tries(engine, ctx, tries, 4, seconds=10)  # three failures
+    dome.slit_open = False  # closed by hand
+    engine.run_cycle()
+    dome.slit_open = True
+    assert cycles_with_tries(engine, ctx, tries, 2, seconds=10) == [1, 2]
+
+
+def test_a_failed_safety_item_fires_again_on_first_sight():
+    document = """
+close:
+  safety: true
+  conditions:
+    - condition: dome
+      slit: open
+  responses:
+    - action: dome
+      do: close_slit
+"""
+    engine, ctx = make_engine(document)
+    ctx.domes[0].slit_open = True
+    tries = failing_close(ctx)
+    assert cycles_with_tries(engine, ctx, tries, 2, seconds=10) == [1, 2]
+    assert ctx.flags.item_status("close") is None
+
+
+UNLOCK_WIND = """
+unlock_wind:
+  conditions:
+    - condition: wind_speed
+      below: 10
+      for: 1h
+  responses:
+    - action: unlock
+      instrument: dome
+      key: wind
+"""
+
+
+def test_for_streak_restarts_after_a_restart(tmp_path):
+    path = tmp_path / "state.db"
+    engine, ctx = make_engine(UNLOCK_WIND, make_context(flags=StateStore(path)))
+    ctx.flags.lock("dome", "wind")
+    ctx.weather_stations[0].values["wind_speed"] = 5.0
+    engine.run_cycle()  # the streak starts
+    advance(ctx, minutes=50)
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "wind")
+
+    # restart: a new store over the same file, and a new engine
+    ctx.flags.close()
+    ctx.flags = StateStore(path)
+    engine = Engine(ctx=ctx, store=ctx.flags)
+    engine.load(checklist.parse_document(yaml.safe_load(UNLOCK_WIND), "test"))
+
+    # 70 min after the first calm tick, but only 20 min after the restart
+    advance(ctx, minutes=20)
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "wind")
+
+    advance(ctx, minutes=59)
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "wind")
+
+    advance(ctx, minutes=2)
+    engine.run_cycle()
+    assert not ctx.flags.has_key("dome", "wind")
+
+
+UNLOCK_RAIN = """
+unlock_rain:
+  conditions:
+    - condition: rain
+      state: dry
+      for: 30m
+  responses:
+    - action: unlock
+      instrument: dome
+      key: rain
+"""
+
+
+def test_for_streak_restarts_after_a_tick_without_fresh_data():
+    engine, ctx = make_engine(UNLOCK_RAIN)
+    station = ctx.weather_stations[0]
+    ctx.flags.lock("dome", "rain")
+    station.values["raining"] = True
+    engine.run_cycle()
+
+    # the station is stale for 40 min, and its first fresh reading is dry
+    station.stale = True
+    advance(ctx, minutes=40)
+    engine.run_cycle()
+    station.stale = False
+    station.values["raining"] = False
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "rain")
+
+    advance(ctx, minutes=29)
+    engine.run_cycle()
+    assert ctx.flags.has_key("dome", "rain")
+
+    advance(ctx, minutes=2)
+    engine.run_cycle()
+    assert not ctx.flags.has_key("dome", "rain")
