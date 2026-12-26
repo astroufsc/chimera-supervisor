@@ -23,7 +23,7 @@ from chimera.core.event import event
 from chimera.interfaces.telescope import TelescopeStatus
 
 from chimera_supervisor.core import checklist
-from chimera_supervisor.core.context import Context
+from chimera_supervisor.core.context import Context, ScriptGroups
 from chimera_supervisor.core.engine import Engine, Observer
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
@@ -115,6 +115,9 @@ class Supervisor(ChimeraObject):
         # the cycle already holds it (same thread -> must be reentrant).
         self._cycle_lock = threading.RLock()
         self._worker: threading.Thread | None = None
+        # every context built here shares it, so __stop__ reaches the
+        # scripts of a context that a reload has replaced
+        self._scripts = ScriptGroups()
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -187,6 +190,10 @@ class Supervisor(ChimeraObject):
         self._shutdown.set()
         if self.engine is not None:
             self.engine.abort()
+        # a script outlives the supervisor otherwise, and the next start could
+        # run a second copy of it; the kill also ends a run that the worker
+        # waits for
+        self._scripts.kill()
         self._trigger.set()
         if self._worker is not None:
             self._worker.join(timeout=5)
@@ -367,6 +374,7 @@ class Supervisor(ChimeraObject):
             log=self.log,
             max_weather_age=datetime.timedelta(minutes=float(self["max_weather_age"])),
             script_output_dir=_SCRIPT_OUTPUT_DIR,
+            scripts=self._scripts,
             resolve=self.get_proxy,
             run_action=self.run_action,
         )

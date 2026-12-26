@@ -225,7 +225,8 @@ The run lasts until the script has exited and its output is closed. A child
 that the script starts in the background with the output still open, such as
 ``rsync ... &``, is part of the run: the run waits for it, and at the timeout
 it is killed with the script. A child whose output goes elsewhere, such as
-``rsync ... > sync.log 2>&1 &``, is not waited for.
+``rsync ... > sync.log 2>&1 &``, is not waited for. When the supervisor stops,
+it kills the scripts that still run.
 
 The message and ``supervisor.log`` keep only the end of the output. The
 script writes its stdout and stderr together to a pipe. The supervisor copies
