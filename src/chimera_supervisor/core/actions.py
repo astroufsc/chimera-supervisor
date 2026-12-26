@@ -1014,7 +1014,9 @@ class RunScriptAction(Action):
         The run ends when the pipe is closed and the shell has exited, so a
         child that the script leaves in the background with the output open
         is part of the run.  The timeout covers the whole run: when it
-        expires, the process group is killed.
+        expires, the process group is killed.  ``ctx.scripts`` holds the
+        group while the run lasts, so the supervisor can kill it when it
+        stops.
 
         Returns the exit status (None when the timeout killed it), the end of
         the output, and the path of the file with the whole output (None when
@@ -1029,27 +1031,31 @@ class RunScriptAction(Action):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
-        copy = _OutputCopy(
-            proc.stdout,
-            stem,
-            # enough bytes for _MAX_LOG_OUTPUT characters of any encoding
-            tail_bytes=4 * self._MAX_LOG_OUTPUT,
-            script=self.path,
-            log=ctx.log,
-        )
-        copy.start()
-        copy.join(max(0.0, deadline - time.monotonic()))
-        status = None
-        if not copy.is_alive():
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                status = proc.wait(max(0.0, deadline - time.monotonic()))
-        if status is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                proc.kill()
-            proc.wait()  # reap the child
-            copy.join(self._AFTER_KILL)
+        ctx.scripts.add(proc.pid)
+        try:
+            copy = _OutputCopy(
+                proc.stdout,
+                stem,
+                # enough bytes for _MAX_LOG_OUTPUT characters of any encoding
+                tail_bytes=4 * self._MAX_LOG_OUTPUT,
+                script=self.path,
+                log=ctx.log,
+            )
+            copy.start()
+            copy.join(max(0.0, deadline - time.monotonic()))
+            status = None
+            if not copy.is_alive():
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    status = proc.wait(max(0.0, deadline - time.monotonic()))
+            if status is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
+                proc.wait()  # reap the child
+                copy.join(self._AFTER_KILL)
+        finally:
+            ctx.scripts.discard(proc.pid)
         return status, copy.tail(), copy.path
 
     @staticmethod

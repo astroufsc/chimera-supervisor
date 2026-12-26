@@ -321,3 +321,26 @@ def test_the_script_runs_when_its_file_cannot_be_created(tmp_path, monkeypatch, 
     assert "status 2" in message and message.endswith("broken")
     assert "Whole output" not in message
     assert "cannot keep the output" in caplog.text
+
+
+def test_the_supervisor_kills_its_scripts_when_it_stops(tmp_path):
+    from chimera_supervisor.controllers.supervisor import Supervisor
+
+    sup = Supervisor()
+    for role in ("site", "telescope", "camera", "dome"):
+        sup[role] = None
+    ctx = sup._build_context()
+    ctx.script_output_dir = str(tmp_path / "out")
+    ctx.notifier = make_context().notifier
+    alive = tmp_path / "alive"
+    loop = script(
+        tmp_path, "loop.sh", f"while :; do echo tick; touch {alive}; sleep 0.05; done"
+    )
+    run({"action": "run_script", "path": loop, "background": True}, ctx)
+    assert wait_for(alive.exists)
+
+    sup.__stop__()
+
+    alive.unlink(missing_ok=True)
+    time.sleep(0.3)
+    assert not alive.exists()
