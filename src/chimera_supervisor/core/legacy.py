@@ -154,7 +154,10 @@ def convert_check(cfg: dict, warnings: list[str]) -> dict:
     if kind == "CHECKHUMIDITY":
         return {"condition": "humidity", **_threshold(cfg, "humidity", "above", warnings)}
     if kind == "CHECKTEMPERATURE":
-        return {"condition": "temperature", **_threshold(cfg, "temperature", "below", warnings)}
+        # temperature has no unsafe direction to combine stations by
+        warnings.append("CheckTemperature: reads weather station 0 only")
+        threshold = _threshold(cfg, "temperature", "below", warnings)
+        return {"condition": "temperature", "station": 0, **threshold}
     if kind == "CHECKWINDSPEED":
         return {"condition": "wind_speed", **_threshold(cfg, "windspeed", "above", warnings)}
     if kind == "CHECKTRANSPARENCY":

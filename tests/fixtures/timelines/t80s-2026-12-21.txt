@@ -15,5 +15,6 @@
 12-22 07:58 UT  12-22 04:58 local  sun  -18.6  StopRobObsEnd
 12-22 08:40 UT  12-22 05:40 local  sun  -11.6  TakeSkyFlatsEnd
 12-22 09:45 UT  12-22 06:45 local  sun   +0.7  LockDomeOnSunrise
+12-22 09:45 UT  12-22 06:45 local  sun   +0.7  close_while_locked_dome
 12-22 09:51 UT  12-22 06:51 local  sun   +1.8  SwitchDomeLightOnSunrise
 12-22 10:09 UT  12-22 07:09 local  sun   +5.1  MakeQueue
