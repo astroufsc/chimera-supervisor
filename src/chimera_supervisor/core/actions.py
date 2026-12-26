@@ -18,15 +18,14 @@ engine can apply the item's ``on_error`` policy.
 import abc
 import contextlib
 import datetime
-import itertools
 import logging
 import os
 import re
 import shutil
 import signal
 import subprocess
-import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import IO, Any, ClassVar
 
@@ -790,6 +789,105 @@ def _prune_outputs(directory: str, before: datetime.datetime) -> None:
                 os.remove(entry.path)
 
 
+def _create_output(path: str) -> IO[bytes]:
+    """Create the file for the output of one run (it must not exist yet)."""
+    return open(path, "xb")
+
+
+class _OutputCopy(threading.Thread):
+    """Copy the output of a script from its pipe to a file, and keep the end
+    of it in memory for the message and the log line.
+
+    The file is ``<stem>.log`` (``<stem>-1.log`` and so on when the name is
+    taken).  It is created at the first byte, so a run with no output leaves
+    no file.  When the file cannot be created or written, the copy gives it
+    up and logs why.  In all cases the thread reads the pipe to
+    its end: the script never blocks on a full pipe and never sees an error
+    of the file.
+    """
+
+    #: how much the thread reads from the pipe at a time
+    _CHUNK: ClassVar[int] = 65536
+
+    def __init__(
+        self,
+        pipe: IO[bytes],
+        stem: str | None,
+        tail_bytes: int,
+        script: str,
+        log: logging.Logger,
+    ):
+        super().__init__(name=f"run_script output:{script[:40]}", daemon=True)
+        self._pipe = pipe
+        self._stem = stem
+        self._tail_bytes = tail_bytes
+        self._script = script
+        self._log = log
+        self._lock = threading.Lock()
+        self._tail = bytearray()
+        self._file: IO[bytes] | None = None
+        self._path: str | None = None
+        self._done = stem is None  # nothing more goes to the file
+
+    @property
+    def path(self) -> str | None:
+        """The file with the whole output, or None when there was no output
+        or the file could not be created or written."""
+        return self._path
+
+    def tail(self) -> str:
+        """The end of the output read so far."""
+        with self._lock:
+            return bytes(self._tail).decode(errors="replace")
+
+    def run(self) -> None:
+        try:
+            while chunk := os.read(self._pipe.fileno(), self._CHUNK):
+                with self._lock:
+                    self._tail += chunk
+                    del self._tail[: -self._tail_bytes]
+                if not self._done:
+                    self._write(chunk)
+        finally:
+            self._pipe.close()
+            self._close()
+
+    def _write(self, chunk: bytes) -> None:
+        try:
+            if self._file is None:
+                self._file = self._create()
+            self._file.write(chunk)
+            self._file.flush()
+        except OSError as e:
+            self._log.warning(
+                "run_script: cannot keep the output of %s in %s: %s",
+                self._script,
+                self._path or f"{self._stem}.log",
+                e,
+            )
+            self._path = None
+            self._done = True
+            self._close()
+
+    def _create(self) -> IO[bytes]:
+        n = 0
+        while True:
+            path = f"{self._stem}-{n}.log" if n else f"{self._stem}.log"
+            try:
+                file = _create_output(path)
+            except FileExistsError:
+                n += 1
+                continue
+            self._path = path
+            return file
+
+    def _close(self) -> None:
+        if self._file is not None:
+            with contextlib.suppress(OSError):
+                self._file.close()
+            self._file = None
+
+
 @dataclass(frozen=True)
 class RunScriptAction(Action):
     """Run a shell command; a non-zero exit is reported with the script's output.
@@ -809,6 +907,9 @@ class RunScriptAction(Action):
     _MAX_LOG_OUTPUT: ClassVar[int] = 4000
     #: how long the file with a run's whole output is kept
     _KEEP_OUTPUT: ClassVar[datetime.timedelta] = datetime.timedelta(days=14)
+    #: after a kill, how long to wait for a process outside the group that
+    #: still holds the output pipe
+    _AFTER_KILL: ClassVar[float] = 1.0
 
     path: str
     timeout: datetime.timedelta = _DEFAULT_TIMEOUT
@@ -874,74 +975,82 @@ class RunScriptAction(Action):
             cfg["quiet"] = True
         return cfg
 
-    def _output_file(self, ctx: Context) -> tuple[IO[bytes], str | None]:
-        """A new file for the whole output of one run, and its path.
+    def _output_stem(self, ctx: Context) -> str | None:
+        """The path without ``.log`` of the file for the whole output of a
+        run that starts now, or None when it is not kept.
 
         The file is in ``ctx.script_output_dir``, named by the UTC start time
-        and the script, and files older than ``_KEEP_OUTPUT`` are deleted
-        there.  Without a directory, or when it cannot be written, the output
-        goes to a temporary file with no path: the script runs anyway.
+        and the script.  Files older than ``_KEEP_OUTPUT`` are deleted there
+        first.  When the directory cannot be used, the output is not kept and
+        the script runs anyway.
         """
         directory = ctx.script_output_dir
-        if directory:
-            now = datetime.datetime.now(datetime.UTC)
-            # the first word that is not a VAR=value assignment
-            words = [word for word in self.path.split() if "=" not in word]
-            name = os.path.basename(words[0]) if words else "script"
-            name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:40]
-            stem = os.path.join(directory, f"{now:%Y%m%dT%H%M%SZ}-{name}")
-            try:
-                os.makedirs(directory, exist_ok=True)
-                _prune_outputs(directory, now - self._KEEP_OUTPUT)
-                for n in itertools.count():
-                    path = f"{stem}-{n}.log" if n else f"{stem}.log"
-                    with contextlib.suppress(FileExistsError):
-                        return open(path, "xb+"), path
-            except OSError as e:
-                ctx.log.warning(
-                    "run_script: cannot keep the output of %s in %s: %s",
-                    self.path,
-                    directory,
-                    e,
-                )
-        return tempfile.TemporaryFile(), None
+        if not directory:
+            return None
+        now = datetime.datetime.now(datetime.UTC)
+        # the first word that is not a VAR=value assignment
+        words = [word for word in self.path.split() if "=" not in word]
+        name = os.path.basename(words[0]) if words else "script"
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:40]
+        try:
+            os.makedirs(directory, exist_ok=True)
+            _prune_outputs(directory, now - self._KEEP_OUTPUT)
+        except OSError as e:
+            ctx.log.warning(
+                "run_script: cannot keep the output of %s in %s: %s",
+                self.path,
+                directory,
+                e,
+            )
+            return None
+        return os.path.join(directory, f"{now:%Y%m%dT%H%M%SZ}-{name}")
 
     def _run_script(self, ctx: Context) -> tuple[int | None, str, str | None]:
         """Run the command in its own process group so a timeout can kill
-        the whole tree, not just the shell.  Its stdout and stderr go
-        together into a file of their own (see :meth:`_output_file`).
+        the whole tree, not just the shell.  Its stdout and stderr go together
+        into a pipe, and a thread copies the pipe to a file (see
+        :class:`_OutputCopy`).
+
+        The run ends when the pipe is closed and the shell has exited, so a
+        child that the script leaves in the background with the output open
+        is part of the run.  The timeout covers the whole run: when it
+        expires, the process group is killed.
 
         Returns the exit status (None when the timeout killed it), the end of
         the output, and the path of the file with the whole output (None when
         it is not kept, or the output was empty).
         """
-        sink, saved = self._output_file(ctx)
-        with sink:
-            proc = subprocess.Popen(
-                self.path,
-                shell=True,
-                start_new_session=True,
-                stdout=sink,
-                stderr=subprocess.STDOUT,
-            )
-            try:
-                status = proc.wait(timeout=self.timeout.total_seconds())
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    proc.kill()
-                proc.wait()  # reap the child
-                status = None
-            size = sink.seek(0, os.SEEK_END)
+        stem = self._output_stem(ctx)
+        deadline = time.monotonic() + self.timeout.total_seconds()
+        proc = subprocess.Popen(
+            self.path,
+            shell=True,
+            start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        copy = _OutputCopy(
+            proc.stdout,
+            stem,
             # enough bytes for _MAX_LOG_OUTPUT characters of any encoding
-            sink.seek(max(0, size - 4 * self._MAX_LOG_OUTPUT))
-            output = sink.read().decode(errors="replace")
-        if saved is not None and size == 0:
-            with contextlib.suppress(OSError):
-                os.remove(saved)
-            saved = None
-        return status, output, saved
+            tail_bytes=4 * self._MAX_LOG_OUTPUT,
+            script=self.path,
+            log=ctx.log,
+        )
+        copy.start()
+        copy.join(max(0.0, deadline - time.monotonic()))
+        status = None
+        if not copy.is_alive():
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                status = proc.wait(max(0.0, deadline - time.monotonic()))
+        if status is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                proc.kill()
+            proc.wait()  # reap the child
+            copy.join(self._AFTER_KILL)
+        return status, copy.tail(), copy.path
 
     @staticmethod
     def _tail(text: str, limit: int) -> str:

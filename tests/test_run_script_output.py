@@ -5,11 +5,16 @@
 names that file in its message and log line."""
 
 import datetime
+import errno
 import logging
 import os
+import shutil
+import tempfile
+import time
 
 import pytest
 
+from chimera_supervisor.core import actions
 from chimera_supervisor.core.actions import parse_action
 from chimera_supervisor.core.exceptions import ActionError
 
@@ -79,14 +84,14 @@ def test_a_run_without_output_leaves_no_file(tmp_path):
 def test_a_timeout_keeps_the_output_so_far(tmp_path):
     out = tmp_path / "out"
     ctx = make_context(script_output_dir=str(out))
-    slow = script(tmp_path, "slow.sh", "echo 'waiting for the queue'\nsleep 60")
+    slow = "echo 'waiting for the queue'; sleep 60"
 
     with pytest.raises(ActionError, match="timed out"):
-        run({"action": "run_script", "path": slow, "timeout": "1s"}, ctx)
+        run({"action": "run_script", "path": slow, "timeout": "0.5s"}, ctx)
 
     [kept] = outputs(out)
     assert kept.read_text() == "waiting for the queue\n"
-    [killed] = [m for m in ctx.notifier.messages if "killed after 1s" in m]
+    [killed] = [m for m in ctx.notifier.messages if "killed after 0.5s" in m]
     assert f"Whole output: {kept}" in killed
     assert killed.endswith("waiting for the queue")
 
@@ -148,3 +153,171 @@ def test_the_supervisor_keeps_outputs_next_to_its_log():
     assert ctx.script_output_dir == os.path.join(
         SYSTEM_CONFIG_DIRECTORY, "supervisor_script_output"
     )
+
+
+def wait_for(predicate, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return predicate()
+
+
+def test_writing_to_dev_stderr_keeps_the_earlier_output(tmp_path):
+    out = tmp_path / "out"
+    ctx = make_context(script_output_dir=str(out))
+    err = script(
+        tmp_path,
+        "err.sh",
+        "echo first\necho second\necho 'an error' > /dev/stderr\necho last\nexit 1",
+    )
+
+    with pytest.raises(ActionError):
+        run({"action": "run_script", "path": err, "quiet": True}, ctx)
+
+    [kept] = outputs(out)
+    assert kept.read_text() == "first\nsecond\nan error\nlast\n"
+    [message] = ctx.notifier.messages
+    assert message.endswith("first\nsecond\nan error\nlast")
+
+
+def test_a_background_loop_keeps_every_line(tmp_path):
+    out = tmp_path / "out"
+    ctx = make_context(script_output_dir=str(out))
+    done = tmp_path / "done"
+    loop = script(
+        tmp_path,
+        "loop.sh",
+        f"echo start\n(seq 1 3000 | while read i; do echo line $i; done; touch {done}) &",
+    )
+
+    run({"action": "run_script", "path": loop, "quiet": True}, ctx)
+
+    assert wait_for(done.exists)
+    [kept] = outputs(out)
+    assert kept.read_text() == "start\n" + "".join(
+        f"line {i}\n" for i in range(1, 3001)
+    )
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_tee_in_the_script_keeps_the_last_line_in_the_message(tmp_path):
+    out = tmp_path / "out"
+    ctx = make_context(script_output_dir=str(out))
+    teed = tmp_path / "teed.sh"
+    # tee writes the last lines after the shell has exited
+    teed.write_text(
+        "#!/usr/bin/env bash\n"
+        f"exec > >(sleep 0.2; tee {tmp_path / 'own.log'}) 2>&1\n"
+        "echo 'checking the queue'\n"
+        "echo 'the queue is empty'\n"
+        "exit 1\n"
+    )
+    teed.chmod(0o755)
+
+    with pytest.raises(ActionError):
+        run({"action": "run_script", "path": str(teed), "quiet": True}, ctx)
+
+    [kept] = outputs(out)
+    assert kept.read_text() == "checking the queue\nthe queue is empty\n"
+    [message] = ctx.notifier.messages
+    assert message.endswith(f"{kept}\nchecking the queue\nthe queue is empty")
+
+
+def test_the_timeout_covers_a_child_left_in_the_background(tmp_path):
+    out = tmp_path / "out"
+    ctx = make_context(script_output_dir=str(out))
+    marker = tmp_path / "synced"
+    sync = f"echo started; (sleep 0.8; touch {marker}) &"
+
+    with pytest.raises(ActionError, match="timed out"):
+        run({"action": "run_script", "path": sync, "timeout": "0.4s"}, ctx)
+
+    [killed] = [m for m in ctx.notifier.messages if "killed after 0.4s" in m]
+    assert killed.endswith("started")
+    time.sleep(0.6)
+    assert not marker.exists()  # the child was killed with the script
+
+
+def test_a_child_that_prints_after_the_script_exits_is_kept(tmp_path):
+    out = tmp_path / "out"
+    ctx = make_context(script_output_dir=str(out))
+    late = script(
+        tmp_path, "late.sh", "(sleep 0.2; echo 'Traceback: late' >&2; exit 1) &\nexit 1"
+    )
+
+    with pytest.raises(ActionError):
+        run({"action": "run_script", "path": late, "quiet": True}, ctx)
+
+    [kept] = outputs(out)
+    assert kept.read_text() == "Traceback: late\n"
+    [message] = ctx.notifier.messages
+    assert message.endswith("Traceback: late")
+
+
+def test_the_script_runs_when_no_temporary_file_can_be_made(tmp_path, monkeypatch):
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("")
+    monkeypatch.setattr(tempfile, "tempdir", str(blocker / "tmp"))
+    ctx = make_context(script_output_dir=str(blocker / "out"))
+    marker = tmp_path / "ran"
+    fail = script(tmp_path, "fail.sh", f"touch {marker}\necho broken\nexit 2")
+
+    with pytest.raises(ActionError):
+        run({"action": "run_script", "path": fail, "quiet": True}, ctx)
+
+    assert marker.exists()
+    [message] = ctx.notifier.messages
+    assert "status 2" in message and message.endswith("broken")
+
+
+class FullDisk:
+    """A file on a full disk: each write fails with ENOSPC."""
+
+    def write(self, data):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_a_full_disk_does_not_fail_the_script(tmp_path, monkeypatch, caplog):
+    out = tmp_path / "out"
+    ctx = make_context(script_output_dir=str(out))
+    monkeypatch.setattr(actions, "_create_output", lambda path: FullDisk())
+    check = script(tmp_path, "check.sh", "seq 1 5000\necho 'offset 3e-06s'")
+
+    with caplog.at_level(logging.INFO, logger="chimera_supervisor.checklist"):
+        run({"action": "run_script", "path": check, "quiet": True}, ctx)
+
+    assert ctx.notifier.messages == []
+    assert "No space left on device" in caplog.text
+    assert "offset 3e-06s" in caplog.text  # the end of the output is kept
+
+    fail = script(tmp_path, "fail.sh", "seq 1 5000\necho 'the last line'\nexit 1")
+    with pytest.raises(ActionError):
+        run({"action": "run_script", "path": fail, "quiet": True}, ctx)
+    [message] = ctx.notifier.messages
+    assert message.endswith("4999\n5000\nthe last line")
+    assert "Whole output" not in message
+
+
+def test_the_script_runs_when_its_file_cannot_be_created(tmp_path, monkeypatch, caplog):
+    def refuse(path):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+
+    monkeypatch.setattr(actions, "_create_output", refuse)
+    ctx = make_context(script_output_dir=str(tmp_path / "out"))
+    marker = tmp_path / "ran"
+    fail = script(tmp_path, "fail.sh", f"touch {marker}\necho broken\nexit 2")
+
+    with pytest.raises(ActionError):
+        run({"action": "run_script", "path": fail, "quiet": True}, ctx)
+
+    assert marker.exists()
+    [message] = ctx.notifier.messages
+    assert "status 2" in message and message.endswith("broken")
+    assert "Whole output" not in message
+    assert "cannot keep the output" in caplog.text

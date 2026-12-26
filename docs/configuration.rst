@@ -221,14 +221,24 @@ about it when it actually fails::
       timeout: 30s
       quiet: true
 
+The run lasts until the script has exited and its output is closed. A child
+that the script starts in the background with the output still open, such as
+``rsync ... &``, is part of the run: the run waits for it, and at the timeout
+it is killed with the script. A child whose output goes elsewhere, such as
+``rsync ... > sync.log 2>&1 &``, is not waited for.
+
 The message and ``supervisor.log`` keep only the end of the output. The
-whole output of each run (stdout and stderr together, also when the timeout
-killed the script) goes to a file of its own in
+script writes its stdout and stderr together to a pipe. The supervisor copies
+the pipe to a file of its own for each run in
 ``~/.chimera/supervisor_script_output/``, named by the UTC start time and the
-script, for example ``20260801T221500Z-plan.sh.log``. The message and the log
-line name that file. A run with no output leaves no file. Files older than
-14 days are deleted when a new run starts. When the directory cannot be
-written, the script still runs and only the excerpts are kept.
+script, for example ``20260801T221500Z-plan.sh.log``, also when the timeout
+killed the script. The message and the log line name that file. A run with no
+output leaves no file. Files older than 14 days are deleted when a new run
+starts.
+
+When the file cannot be created or written, for example on a full disk, the
+supervisor stops writing it and logs why. The script goes on as if nothing
+happened, and the message still has the end of the output.
 
 ``scheduler`` / ``robobs`` / ``stop_all`` / ``configure_scheduler``::
 
