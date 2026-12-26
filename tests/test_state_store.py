@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: 2014-present chimera-supervisor authors
 
 import datetime
+import sqlite3
+import threading
 
 import pytest
 
@@ -203,3 +205,111 @@ def test_flag_parse_rejects_out_of_range_integers():
     for bad in (-1, -6, 99):
         with pytest.raises(ValueError, match="unknown instrument flag"):
             Flag.parse(bad)
+
+
+class _WatchedLock:
+    """An RLock that sets ``contended`` when a thread has to wait for it."""
+
+    def __init__(self, contended: threading.Event):
+        self._lock = threading.RLock()
+        self._contended = contended
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self._contended.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def _interleave(store, other):
+    """Run ``other`` on a second thread just before the store's next flag write.
+
+    The writing method continues when ``other`` has finished, or when
+    ``other`` waits for the store's lock.  No timing is involved: before
+    the method holds its lock across its read and its write, ``other``
+    finishes in the gap; after, it waits and runs once the method is done.
+    """
+    progress = threading.Event()
+    store._lock = _WatchedLock(progress)
+    write_flag = store._write_flag
+    main = threading.current_thread()
+    threads = []
+
+    def run_other():
+        try:
+            other()
+        finally:
+            progress.set()
+
+    def write_flag_after_other(instrument, flag):
+        if threading.current_thread() is main and not threads:
+            threads.append(threading.Thread(target=run_other))
+            threads[0].start()
+            assert progress.wait(5)
+        write_flag(instrument, flag)
+
+    store._write_flag = write_flag_after_other
+    return threads
+
+
+def test_set_flag_keeps_a_lock_taken_between_its_read_and_its_write(store):
+    """One thread writes CLOSE while another locks the same flag.
+
+    The writer reads READY, the other thread locks, and the write must not
+    then replace LOCK with CLOSE while the key stays active.
+    """
+    store.set_flag("SkyFlat", Flag.READY)
+    threads = _interleave(store, lambda: store.lock("SkyFlat", "sunup"))
+
+    store.set_flag("SkyFlat", Flag.CLOSE)
+    threads[0].join(5)
+
+    assert store.active_keys("SkyFlat") == ["sunup"]
+    assert store.get_flag("SkyFlat") == Flag.LOCK
+
+
+def test_unlock_keeps_a_key_locked_between_its_read_and_its_write(store):
+    """The last key is released while another thread adds a new key.
+
+    The unlock must not write CLOSE over the LOCK of the new key.
+    """
+    store.lock("SkyFlat", "dew")
+    threads = _interleave(store, lambda: store.lock("SkyFlat", "rain"))
+
+    store.unlock("SkyFlat", "dew")
+    threads[0].join(5)
+
+    assert store.active_keys("SkyFlat") == ["rain"]
+    assert store.get_flag("SkyFlat") == Flag.LOCK
+
+
+def test_a_failed_unlock_releases_no_key(store):
+    """The key release and the flag write commit together or not at all."""
+    store.lock("dome", "dew")
+
+    def fail(instrument, flag):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    store._write_flag = fail
+    with pytest.raises(sqlite3.OperationalError):
+        store.unlock("dome", "dew")
+
+    assert store.active_keys("dome") == ["dew"]
+
+
+def test_a_failed_lock_adds_no_key(store):
+    """The new key and the LOCK flag commit together or not at all."""
+    store.set_flag("SkyFlat", Flag.READY)
+
+    def fail(instrument, flag):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    store._write_flag = fail
+    with pytest.raises(sqlite3.OperationalError):
+        store.lock("SkyFlat", "dew")
+
+    assert store.active_keys("SkyFlat") == []
+    assert store.get_flag("SkyFlat") == Flag.READY
