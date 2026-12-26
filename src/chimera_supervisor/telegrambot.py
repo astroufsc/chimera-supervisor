@@ -52,6 +52,10 @@ _MAX_COMMAND_AGE = datetime.timedelta(minutes=2)
 #: queue time, so that a message held through an outage does not read as news
 _LATE_AFTER = datetime.timedelta(minutes=1)
 
+#: seconds that ask() waits for the broadcasts queued before the question,
+#: so that a question comes after the photo or message that it is about
+_ASK_QUEUE_WAIT = 30.0
+
 #: the name that python-telegram-bot gives the task that polls Telegram
 _POLLING_TASK = "Updater:start_polling:polling_task"
 
@@ -70,6 +74,8 @@ class _Outgoing:
     text: str
     photo: bytes | str | None
     queued: datetime.datetime
+    #: its number in the order of queuing, from 1
+    number: int
 
 
 class TelegramNotifier:
@@ -109,6 +115,11 @@ class TelegramNotifier:
         self._stopping = threading.Event()
         # set while the bot runs; the outbox waits for it
         self._running = threading.Event()
+        # numbers of the last broadcast queued and of the last one that the
+        # sender is done with; ask() waits on the condition for the sender
+        self._progress = threading.Condition()
+        self._last_queued = 0
+        self._last_done = 0
         self._sender = threading.Thread(
             target=self._drain_outbox, name="telegram-outbox", daemon=True
         )
@@ -299,17 +310,23 @@ class TelegramNotifier:
         self._enqueue(message, photo)
 
     def _enqueue(self, text: str, photo: bytes | str | None = None) -> None:
-        outgoing = _Outgoing(text, photo, queued=_utcnow())
-        try:
-            self._outbox.put_nowait(outgoing)
-        except queue.Full:
-            # drop the OLDEST: during an outage the newest state of the
-            # observatory is the one worth delivering
-            with contextlib.suppress(queue.Empty):
-                dropped = self._outbox.get_nowait()
-                self.log.warning("telegram outbox full; dropped %r", dropped.text[:80])
-            with contextlib.suppress(queue.Full):
+        # under the lock, so that the queue holds the broadcasts in the
+        # order of their numbers
+        with self._progress:
+            self._last_queued += 1
+            outgoing = _Outgoing(text, photo, _utcnow(), self._last_queued)
+            try:
                 self._outbox.put_nowait(outgoing)
+            except queue.Full:
+                # drop the OLDEST: during an outage the newest state of the
+                # observatory is the one worth delivering
+                with contextlib.suppress(queue.Empty):
+                    dropped = self._outbox.get_nowait()
+                    self.log.warning(
+                        "telegram outbox full; dropped %r", dropped.text[:80]
+                    )
+                with contextlib.suppress(queue.Full):
+                    self._outbox.put_nowait(outgoing)
 
     def _drain_outbox(self) -> None:
         """Deliver queued broadcasts; runs on its own thread, never the
@@ -321,14 +338,22 @@ class TelegramNotifier:
                 outgoing = self._outbox.get(timeout=1.0)
             except queue.Empty:
                 continue
-            text = outgoing.text
-            if _utcnow() - outgoing.queued > _LATE_AFTER:
-                stamp = f"(queued {outgoing.queued:%H:%M} UTC)"
-                text = f"{text} {stamp}" if text else stamp
-            if outgoing.photo is not None:
-                self._send_photo(outgoing.photo, text)
-            else:
-                self._send_text(text)
+            try:
+                self._deliver(outgoing)
+            finally:
+                with self._progress:
+                    self._last_done = outgoing.number
+                    self._progress.notify_all()
+
+    def _deliver(self, outgoing: _Outgoing) -> None:
+        text = outgoing.text
+        if _utcnow() - outgoing.queued > _LATE_AFTER:
+            stamp = f"(queued {outgoing.queued:%H:%M} UTC)"
+            text = f"{text} {stamp}" if text else stamp
+        if outgoing.photo is not None:
+            self._send_photo(outgoing.photo, text)
+        else:
+            self._send_text(text)
 
     def _send_text(self, text: str) -> None:
         for chat_id in self._broadcast_ids:
@@ -433,9 +458,13 @@ class TelegramNotifier:
 
     def ask(self, question: str, timeout: datetime.timedelta) -> str:
         """Ask the listeners a yes/no question with inline buttons; the first
-        answer from an authorized chat wins.  Times out to "no"."""
+        answer from an authorized chat wins.  Times out to "no".
+
+        The question first waits, at most ``_ASK_QUEUE_WAIT`` seconds, for
+        the broadcasts queued before it."""
         if not self._listen_ids or not self._running.is_set():
             return "no"
+        self._wait_for_outbox(_ASK_QUEUE_WAIT)
 
         pending = _PendingQuestion(question)
         self._pending[pending.token] = pending
@@ -472,6 +501,19 @@ class TelegramNotifier:
             self._edit_pending(pending, f"{question} (timed out)")
             return "no"
         return pending.answer
+
+    def _wait_for_outbox(self, limit: float) -> None:
+        """Wait until the sender is done with the broadcasts queued so far,
+        at most ``limit`` seconds."""
+        with self._progress:
+            last = self._last_queued
+            if not self._progress.wait_for(
+                lambda: self._last_done >= last, timeout=limit
+            ):
+                self.log.warning(
+                    "asking before %d queued broadcast(s) went out",
+                    last - self._last_done,
+                )
 
     # ------------------------------------------------------------------
     # telegram handlers (run on the bot loop)

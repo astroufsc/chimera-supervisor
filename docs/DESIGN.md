@@ -263,7 +263,8 @@ supervisor logic:
   queues the photo, and the sender fetches a URL when it sends it. A
   message that goes out more than a minute after it was queued shows its
   queue time, such as "(queued 21:04 UTC)". When Telegram refuses a message with 429 (flood control), the sender waits as
-  long as Telegram asks and sends the same message again. When
+  long as Telegram asks and sends the same message again. `ask` waits up to
+  30 s for the messages queued before the question. When
   the bot fails to start, or its polling task ends, its thread starts a new
   bot after 5 s, doubling with each failure in a row up to 5 min, and logs
   only the first failure of a row as an error. A future

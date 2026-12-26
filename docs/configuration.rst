@@ -212,7 +212,9 @@ and the checklist goes on. ``send_photo`` reads a local file when it queues
 the photo, so the photo shows the file as it was when the item ran. It
 fetches a URL when the queue sends the photo. A message that goes out more than a minute after it was queued, for example
 after Telegram was out of reach, ends with its queue time, such as
-``(queued 21:04 UTC)``.
+``(queued 21:04 UTC)``. ``ask_operator`` waits up to 30 s for the messages
+queued before it, so that the question comes after the photo or message
+that it is about.
 
 ``run_script``::
 

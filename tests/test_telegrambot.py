@@ -497,3 +497,54 @@ def test_a_local_photo_is_read_when_it_is_queued(make_notifier, tmp_path):
         (b"OLD", "old"),
         (b"NEW", "new"),
     ]
+
+
+def ask_in_thread(notifier, question):
+    answers = []
+    timeout = datetime.timedelta(seconds=1)
+    asker = threading.Thread(
+        target=lambda: answers.append(notifier.ask(question, timeout)), daemon=True
+    )
+    asker.start()
+    return asker, answers
+
+
+def test_a_question_comes_after_the_photo_it_is_about(make_notifier, tmp_path):
+    photo = tmp_path / "dome.jpg"
+    photo.write_bytes(b"jpeg bytes")
+    app = FakeApplication()
+    app.bot.photo_gate.clear()  # a photo that takes a while to upload
+    notifier = make_notifier(app, listen_ids=[CHATS[0]])
+    notifier.start()
+    assert wait_for(notifier._running.is_set)
+
+    notifier.broadcast_photo(str(photo), "the dome")
+    asker, answers = ask_in_thread(notifier, "Open the dome?")
+    time.sleep(0.3)
+    assert app.bot.sent == [], "the question went out before the photo"
+
+    app.bot.photo_gate.set()
+    asker.join(timeout=5)
+    assert [entry[0] for entry in app.bot.sent] == ["photo", "photo", "text"]
+    assert app.bot.sent[-1] == ("text", CHATS[0], "[waiting 1s] Open the dome?")
+    assert answers == ["no"]
+
+
+def test_a_question_waits_for_earlier_messages_only_up_to_a_limit(
+    make_notifier, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(telegrambot, "_ASK_QUEUE_WAIT", 0.2, raising=False)
+    photo = tmp_path / "dome.jpg"
+    photo.write_bytes(b"jpeg bytes")
+    app = FakeApplication()
+    app.bot.photo_gate.clear()  # a photo that does not go out
+    notifier = make_notifier(app, listen_ids=[CHATS[0]])
+    notifier.start()
+    assert wait_for(notifier._running.is_set)
+
+    notifier.broadcast_photo(str(photo), "the dome")
+    asker, answers = ask_in_thread(notifier, "Open the dome?")
+    assert wait_for(lambda: app.bot.sent, timeout=1.0)
+    assert app.bot.sent == [("text", CHATS[0], "[waiting 1s] Open the dome?")]
+    app.bot.photo_gate.set()
+    asker.join(timeout=5)
