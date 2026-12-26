@@ -78,9 +78,6 @@ checklist:
     safety: true
     conditions:
     - condition: time
-      before: sunset
-      offset: -2h
-    - condition: time
       after: sunrise
     - condition: flag
       instrument: dome
@@ -109,13 +106,14 @@ checklist:
     - action: scheduler
       do: start
   lock_dome_at_hard_cutoff:
-    description: Hard cut-off - stop the night, close and lock the dome at 05:30 local
+    description: Hard cut-off - stop the night, close and lock the dome when the sun
+      rises to -8 deg
     safety: true
     conditions:
-    - condition: time
-      after: 08:30
-    - condition: time
-      before: '12:00'
+    - condition: sun
+      above: -8
+    - condition: night
+      half: morning
     - condition: flag
       instrument: dome
       not_locked_with_key: sunup
@@ -137,7 +135,7 @@ checklist:
       timeout: 60s
     - action: send_photo
       url: /path/to/domecam.jpg
-      message: LNA 40 cm - hard cut-off, closed at 05:30 local
+      message: LNA 40 cm - hard cut-off, closed at sun -8 deg
   park_telescope_after_flats:
     description: Park the telescope and dome after the morning flats
     conditions:

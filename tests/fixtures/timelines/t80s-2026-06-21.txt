@@ -14,7 +14,6 @@
 06-21 22:55 UT  06-21 18:55 local  sun  -13.5  OpenDomeFlapAtNightStart
 06-22 10:10 UT  06-22 06:10 local  sun  -18.7  StopRobObsEnd
 06-22 10:52 UT  06-22 06:52 local  sun  -10.2  TakeSkyFlatsEnd
-06-22 11:19 UT  06-22 07:19 local  sun   -3.8  CoolM1
 06-22 11:46 UT  06-22 07:46 local  sun   +0.9  LockDomeOnSunrise
 06-22 11:46 UT  06-22 07:46 local  sun   +0.9  close_while_locked_dome
 06-22 11:52 UT  06-22 07:52 local  sun   +1.9  SwitchDomeLightOnSunrise

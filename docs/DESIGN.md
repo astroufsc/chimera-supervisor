@@ -65,7 +65,7 @@ checklist:
     on_error: continue          # continue (default) | abort     [was: eager_response]
     conditions:                 # ALL must hold (AND); OR = write a second item
       - condition: time
-        after: sunset           # sunset|sunrise, *_twilight_begin|*_twilight_end, "HH:MM" UT
+        after: sunset           # sunset|sunrise, *_twilight_begin|*_twilight_end, "HH:MM UT"|"HH:MM local"
         offset: -2h             # "30m", "-2h", "1h30m", or plain hours (float)
       - condition: dome
         slit: closed            # slit/flap: open|closed
@@ -106,7 +106,7 @@ Full condition catalog (legacy `type`/`mode` → new form):
 | `CheckTime mode=±4` | `after/before: sunrise` |
 | `CheckTime mode=±5` | `after/before: sunrise_twilight_begin` |
 | `CheckTime mode=±6` | `after/before: sunrise_twilight_end` |
-| `CheckTime mode>6, time` | `after/before: "HH:MM"` |
+| `CheckTime mode>6, time` | `after/before: "HH:MM UT"` |
 | `CheckDome 0/1/2/3` | `condition: dome, slit: open/closed, flap: open/closed` |
 | `CheckTelescope ±1..±4` | `condition: telescope, state: [not_]parked/cover_open/cover_closed/[not_]slewing/[not_]tracking` |
 | `CheckTelescope ±5` | `state: m1_warmer_than_front_ring / m1_cooler_than_front_ring` |
@@ -144,6 +144,12 @@ Action catalog:
 
 Durations accept `"90s"`, `"30m"`, `"2h"`, `"1h30m"`, or bare numbers
 (hours for `offset:`/`for:`, seconds for `timeout:` — matching legacy units).
+
+A `time` reference is an event of the night under way, which runs from one
+local mean noon to the next, and a clock time names its zone (see "The
+night" below). Before local noon every reference is last night's, so
+`after: sunset` holds until local noon. An item for the evening only
+carries its own bound in the same night, such as `before: sunrise`.
 
 ### Legacy format & migration
 
@@ -447,7 +453,8 @@ takes a snapshot of its own (see "The safety loop").
   did not answer in time, `error` says why and the value is unknown
   (`reading.unknown`). A value of NaN is unknown too. `read_at` is
   on the clock of the snapshot. The time of the snapshot (`Snapshot.time`)
-  is the cycle time, `ctx.utcnow()`.
+  is the cycle time, `ctx.utcnow()`, which the `time`, `sun` and `night`
+  conditions use (see "The night").
 - A role that is not configured, or whose proxies did not resolve, has no
   readings: `Snapshot.require(role)` raises `RoleUnavailableError`, as
   `ctx.require(role)` does.
@@ -460,6 +467,44 @@ takes a snapshot of its own (see "The safety loop").
 - Each cycle logs, at debug level, how long the snapshot took. A failed
   read is logged as a warning when its error starts or changes, and once
   when it reads again.
+
+### The night
+
+`core/sun.py` holds the one model of the night that the `time`, `sun` and
+`night` conditions share. They compute the sun in the supervisor and make
+no call to the site.
+
+- At the first control tick the controller reads the site's latitude,
+  longitude, altitude, `horizon`, `time_speedup` and `time_start`
+  (`Supervisor._read_site`), through a proxy with `read_timeout`, and
+  makes a `SiteSun`. It tries again at each tick until a read works, and
+  broadcasts the first failure. Both contexts get the same `SiteSun`
+  (`ctx.sun`) and `ctx.simulated_clock`. Until a read works, the three
+  conditions are unknown, so a safety item over them fires and the other
+  items keep their stored status.
+- `ctx.utcnow()` is the host clock in UTC, or the site's `ut()` when the
+  site runs a simulated clock. The engine reads it as the time of the
+  snapshot at the start of a cycle, and the three conditions take that
+  time, so they see one instant in a cycle. Without a snapshot they are
+  unknown. The engine also reads `ctx.utcnow()` for each item, and the
+  `for:` durations read it too.
+- `SiteSun.night(when)` gives the night under way: from the last local
+  mean noon, 12:00 UT minus longitude/15 hours, to the next, each event is
+  the first one after that noon. The night is cached by its noon, so a day
+  of cycles of both loops computes it once.
+- Every computation makes its own `ephem.Observer` and `ephem.Sun`. The
+  core `Site` shares one body between threads, and a rise or set search on
+  a shared body can return the answer computed for another caller.
+- The events follow the core `Site`: sunset and sunrise at horizon 0 at
+  the site's elevation, the twilights at the `horizon` altitudes at
+  elevation 0. For the same coordinates they agree with the `Site`'s to
+  the second, the `Site` truncating to whole seconds.
+- `sun` compares `SiteSun.altitude(now)`, the apparent altitude of the
+  sun's centre, as the `Site`'s `sun_altitude()`. `night` splits the night
+  under way at the midpoint between its sunset and its sunrise.
+- A clock time is the one instant with that time in the 24 hours from
+  local noon, in UT, or in the host's time zone for `local`, with the UTC
+  offset in force at that instant.
 
 ### Weather
 

@@ -7,10 +7,11 @@ safety loop and then one turn of its main loop, on the driver's thread: the
 responses that the safety loop hands off, and then a cycle of the other
 items.
 
-The sun comes from :class:`EphemSite`, which computes it with ephem from the
-site coordinates.  The rest of the observatory is the fakes of
-``tests/fakes.py`` with a few rules that the real controller and instruments
-supply:
+The site is :class:`EphemSite`: it gives the controller the clock and the
+coordinates, from which the conditions compute the sun, and it computes the
+events and the altitudes of the timeline with ephem as the core ``Site``
+does.  The rest of the observatory is the fakes of ``tests/fakes.py`` with a
+few rules that the real controller and instruments supply:
 
 - the flags start as after a first start: no role holds a lock key, and
   the weather station flags are UNSET;
@@ -100,13 +101,31 @@ class EphemSite:
         twilight: float = -12.0,
     ):
         self.spec = spec
-        self.now = ut
+        self.start = self.now = ut
         self._horizons = {"night": night, "twilight": twilight}
         self._sun = ephem.Sun()
         self._events: dict[tuple, datetime.datetime] = {}
 
     def ut(self) -> datetime.datetime:
         return self.now
+
+    def latitude_in_degs(self) -> float:
+        return self.spec.latitude
+
+    def longitude_in_degs(self) -> float:
+        return self.spec.longitude
+
+    def altitude_in_m(self) -> float:
+        return self.spec.altitude
+
+    def __getitem__(self, key: str) -> Any:
+        """The configuration that the controller reads: a clock that the
+        test sets is a simulated clock."""
+        return {
+            "time_speedup": 1.0,
+            "time_start": self.start.isoformat(sep=" "),
+            "horizon": dict(self._horizons),
+        }[key]
 
     def _observer(self, date) -> ephem.Observer:
         observer = ephem.Observer()
@@ -335,6 +354,9 @@ def _supervisor(
     supervisor._setup_loops()
     # no loop runs, so no heartbeat file is written
     supervisor._main_loop.heartbeat = supervisor._safety_loop.heartbeat = None
+    # what the first control() tick does: the coordinates, and the clock of
+    # the site, which the driver sets
+    assert supervisor._read_site()
     supervisor.reload_checklist()
     return supervisor
 
