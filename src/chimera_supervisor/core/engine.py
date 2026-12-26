@@ -125,8 +125,11 @@ class Engine:
 
     def run_cycle(self) -> None:
         """Evaluate every active automatic item once (none after
-        :meth:`load_manual`)."""
-        self.must_stop.clear()
+        :meth:`load_manual`).
+
+        A set ``must_stop`` ends the cycle.  This method does not clear it:
+        the caller clears it before it decides to run a cycle, so a stop that
+        comes after that decision is kept."""
         if self.manual_only:
             return
         for item in self.items:
