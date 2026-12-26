@@ -200,6 +200,10 @@ def load_file(path: str | pathlib.Path) -> list[ChecklistItem]:
         raise ConfigError(f"invalid YAML: {e}", source=str(path)) from e
     except (OSError, UnicodeDecodeError) as e:
         raise ConfigError(f"cannot read the file: {e}", source=str(path)) from e
+    except ValueError as e:
+        # a scalar that YAML reads as a date but that is no valid date (a
+        # 30th of February) raises a plain ValueError
+        raise ConfigError(f"invalid YAML value: {e}", source=str(path)) from e
     return parse_document(doc, str(path))
 
 

@@ -28,6 +28,16 @@ def test_bad_duration_is_a_config_error_with_the_file_name(tmp_path):
         checklist.load_file(path)
 
 
+def test_an_impossible_date_is_a_config_error_with_the_file_name(tmp_path):
+    # yaml.safe_load() reads 2026-02-30 as a date and raises a plain ValueError
+    path = tmp_path / "dates.yaml"
+    path.write_text(
+        "x:\n  description: 2026-02-30\n  responses:\n    - action: stop_all\n"
+    )
+    with pytest.raises(ConfigError, match="dates.yaml: .*day is out of range"):
+        checklist.load_file(path)
+
+
 def test_one_bad_file_does_not_reject_the_others(tmp_path):
     (tmp_path / "a.yaml").write_text(GOOD.format(name="a"))
     (tmp_path / "b.yaml").write_text(BAD_DURATION)
