@@ -48,7 +48,9 @@ DAYS = [
 
 @pytest.mark.parametrize("site, date, utc_offset", DAYS)
 def test_a_day_at_the_site(site, date, utc_offset):
-    items = load_directory(FIXTURES / "sites" / site)
+    loaded = load_directory(FIXTURES / "sites" / site)
+    assert loaded.errors == {}
+    items = loaded.items
     timeline = run_day(
         SITES[site], items, datetime.date.fromisoformat(date), utc_offset
     )
