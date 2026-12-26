@@ -208,7 +208,10 @@ Actions
       timeout: 120s
 
 ``notify`` and ``send_photo`` never wait for Telegram: they queue the message
-and the checklist goes on. The photo is read when the queue sends it.
+and the checklist goes on. The photo is read when the queue sends it. A
+message that goes out more than a minute after it was queued, for example
+after Telegram was out of reach, ends with its queue time, such as
+``(queued 21:04 UTC)``.
 
 ``run_script``::
 

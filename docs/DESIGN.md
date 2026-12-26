@@ -259,8 +259,9 @@ supervisor logic:
 - `telegrambot.py::TelegramNotifier` — the only Telegram-specific file
   (python-telegram-bot ≥ 21, asyncio in a daemon thread). `broadcast` and
   `broadcast_photo` only queue and return at once; a sender thread delivers
-  the queue while the bot runs, and reads each photo when it sends it. When
-  Telegram refuses a message with 429 (flood control), the sender waits as
+  the queue while the bot runs, and reads each photo when it sends it. A
+  message that goes out more than a minute after it was queued shows its
+  queue time, such as "(queued 21:04 UTC)". When Telegram refuses a message with 429 (flood control), the sender waits as
   long as Telegram asks and sends the same message again. When
   the bot fails to start, or its polling task ends, its thread starts a new
   bot after 5 s, doubling with each failure in a row up to 5 min, and logs
@@ -272,8 +273,8 @@ supervisor logic:
 Commands are only accepted from the configured chat ids (the legacy bot
 accepted `/run` from anyone). A command that is more than 2 minutes old when
 the bot receives it does not run, and the bot tells the chat so: Telegram
-keeps the commands sent while the bot is down and delivers them later. No telegram import happens unless a token is
-configured.
+keeps the commands sent while the bot is down and delivers them later. No
+telegram import happens unless a token is configured.
 
 ## RobObs port (in the chimera-robobs repository)
 

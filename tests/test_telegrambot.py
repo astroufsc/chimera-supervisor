@@ -451,3 +451,30 @@ def test_the_text_of_a_failed_photo_keeps_its_place(make_notifier, camera):
     assert texts == [
         f"Could not fetch photo from {camera.url}/missing.jpg\nthe dome"
     ] * len(CHATS) + ["later"] * len(CHATS)
+
+
+def test_a_late_message_shows_when_it_was_queued(make_notifier, monkeypatch, tmp_path):
+    now = datetime.datetime(2026, 1, 2, 21, 4, 30, tzinfo=datetime.UTC)
+    clock = [now]
+    monkeypatch.setattr(telegrambot, "_utcnow", lambda: clock[0])
+    photo = tmp_path / "dome.jpg"
+    photo.write_bytes(b"jpeg bytes")
+    app = FakeApplication()
+    notifier = make_notifier(app)
+
+    # queued while Telegram is out of reach, sent half an hour later
+    notifier.broadcast("Opening dome slit...")
+    notifier.broadcast_photo(str(photo))
+    clock[0] = now + datetime.timedelta(minutes=30)
+    notifier.start()
+    assert wait_for(lambda: len(app.bot.sent) == 2 * len(CHATS))
+
+    # sent at once
+    notifier.broadcast("Closing dome slit...")
+    assert wait_for(lambda: len(app.bot.sent) == 3 * len(CHATS))
+
+    assert [entry[-1] for entry in app.bot.sent[:: len(CHATS)]] == [
+        "Opening dome slit... (queued 21:04 UTC)",
+        "(queued 21:04 UTC)",
+        "Closing dome slit...",
+    ]

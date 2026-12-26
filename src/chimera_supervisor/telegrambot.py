@@ -48,6 +48,10 @@ _MAX_RESTART_DELAY = 300.0
 #: delivers the commands that were sent meanwhile
 _MAX_COMMAND_AGE = datetime.timedelta(minutes=2)
 
+#: a broadcast that goes out later than this after it was queued shows its
+#: queue time, so that a message held through an outage does not read as news
+_LATE_AFTER = datetime.timedelta(minutes=1)
+
 #: the name that python-telegram-bot gives the task that polls Telegram
 _POLLING_TASK = "Updater:start_polling:polling_task"
 
@@ -61,7 +65,8 @@ class _Outgoing:
     """A queued broadcast: a text, or a photo with the text as its caption."""
 
     text: str
-    photo: str | None = None
+    photo: str | None
+    queued: datetime.datetime
 
 
 class TelegramNotifier:
@@ -260,15 +265,16 @@ class TelegramNotifier:
         for minutes, during exactly the weather that triggered the close.
         ``ask()`` genuinely needs an answer and keeps its own blocking path.
         """
-        self._enqueue(_Outgoing(str(message)))
+        self._enqueue(str(message))
 
     def broadcast_photo(self, url: str, message: str = "") -> None:
         """Queue a photo (a URL or a local path) with ``message`` as its
         caption, and return immediately, like :meth:`broadcast`.  The photo
         is read when it is sent."""
-        self._enqueue(_Outgoing(str(message), photo=str(url)))
+        self._enqueue(str(message), str(url))
 
-    def _enqueue(self, outgoing: _Outgoing) -> None:
+    def _enqueue(self, text: str, photo: str | None = None) -> None:
+        outgoing = _Outgoing(text, photo, queued=_utcnow())
         try:
             self._outbox.put_nowait(outgoing)
         except queue.Full:
@@ -290,10 +296,14 @@ class TelegramNotifier:
                 outgoing = self._outbox.get(timeout=1.0)
             except queue.Empty:
                 continue
+            text = outgoing.text
+            if _utcnow() - outgoing.queued > _LATE_AFTER:
+                stamp = f"(queued {outgoing.queued:%H:%M} UTC)"
+                text = f"{text} {stamp}" if text else stamp
             if outgoing.photo is not None:
-                self._send_photo(outgoing.photo, outgoing.text)
+                self._send_photo(outgoing.photo, text)
             else:
-                self._send_text(outgoing.text)
+                self._send_text(text)
 
     def _send_text(self, text: str) -> None:
         for chat_id in self._broadcast_ids:
