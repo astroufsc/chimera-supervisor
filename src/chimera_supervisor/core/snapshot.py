@@ -147,7 +147,10 @@ READS: dict[str, dict[str, Callable[[Any], Any]]] = {
         "rain": lambda ws: _bool(ws.is_raining()),
     },
     "schedulers": {"state": lambda scheduler: _text(scheduler.state())},
-    "robobs": {"state": lambda robobs: _text(robobs.state())},
+    "robobs": {
+        "running": lambda robobs: _bool(robobs.is_running()),
+        "state": lambda robobs: _text(robobs.state()),
+    },
 }
 
 #: the roles that a snapshot reads

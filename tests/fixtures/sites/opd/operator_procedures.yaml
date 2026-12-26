@@ -26,9 +26,6 @@ checklist:
     - action: unlock
       instrument: dome
       key: operator
-    - action: set_flag
-      instrument: dome
-      flag: ready
   manual_mode:
     description: Hand the telescope to manual control - stop all and lock (key manual)
     responses:
@@ -44,9 +41,6 @@ checklist:
     - action: unlock
       instrument: dome
       key: manual
-    - action: set_flag
-      instrument: dome
-      flag: ready
   clear_queue_bad_weather:
     description: Bad weather - drop PROJECTS from tonight's queue (manual)
     responses:
@@ -80,27 +74,3 @@ checklist:
     - action: send_photo
       url: /path/to/domecam.jpg
       message: LNA 40 cm - dome interior camera
-  bootstrap_flags:
-    description: Mark all instrument flags ready after a fresh install/restart (manual)
-    responses:
-    - action: set_flag
-      instrument: site
-      flag: ready
-    - action: set_flag
-      instrument: dome
-      flag: ready
-    - action: set_flag
-      instrument: telescope
-      flag: ready
-    - action: set_flag
-      instrument: camera
-      flag: ready
-    - action: set_flag
-      instrument: scheduler
-      flag: ready
-    - action: set_flag
-      instrument: robobs
-      flag: ready
-    - action: notify
-      message: LNA 40 cm - flag board bootstrapped; the supervisor will open at the
-        next evening window.

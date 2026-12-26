@@ -25,6 +25,7 @@ import sqlite3
 import threading
 
 from chimera_supervisor.core.exceptions import StatusUpdateError
+from chimera_supervisor.core.flags import ROLE_FLAGS
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
 
 _SCHEMA = """
@@ -125,6 +126,9 @@ class StateStore:
         requires every registered instrument to be READY/OPERATING —
         disabled every open with nothing pointing at the cause.
         ``register_instrument`` is the only writer.
+
+        A role flag (``ROLE_FLAGS``) holds only lock keys: it is LOCK while
+        a key is held and READY otherwise, whatever value is stored.
         """
         with self._lock:
             return self._read_flag(instrument)
@@ -145,6 +149,8 @@ class StateStore:
     # The _read_* and _write_flag helpers run inside a caller's lock.
 
     def _read_flag(self, instrument: str) -> Flag:
+        if instrument in ROLE_FLAGS:
+            return Flag.LOCK if self._read_keys(instrument) else Flag.READY
         row = self._conn.execute(
             "SELECT flag FROM instrument_flags WHERE instrument = ?", (instrument,)
         ).fetchone()
@@ -174,7 +180,12 @@ class StateStore:
 
     def set_flag(self, instrument: str, flag: Flag) -> None:
         """Change a flag.  Locked instruments refuse plain flag changes —
-        use unlock() with the right key."""
+        use unlock() with the right key.  A role flag cannot be set: it
+        holds only lock keys."""
+        if instrument in ROLE_FLAGS:
+            raise StatusUpdateError(
+                f"the {instrument} flag holds only lock keys; lock or unlock it"
+            )
         with self._transaction():
             if self._read_flag(instrument) == Flag.LOCK and flag != Flag.LOCK:
                 raise StatusUpdateError(
@@ -197,18 +208,22 @@ class StateStore:
             )
             self._write_flag(instrument, Flag.LOCK)
 
-    def unlock(self, instrument: str, key: str) -> bool:
-        """Release one key.  Returns True when the instrument became fully
-        unlocked (flag goes to CLOSE, matching the legacy behavior); False
-        when it wasn't locked or didn't hold that key (a no-op, so periodic
-        unlock items don't produce noise); raises StatusUpdateError when the
-        key was released but other keys still hold the lock."""
+    def unlock(self, instrument: str, key: str) -> list[str] | None:
+        """Release one key.
+
+        Returns None when the instrument was not locked or did not hold
+        that key (a no-op, so periodic unlock items don't produce noise).
+        Otherwise the key is released and the result lists the keys that
+        still hold the lock.  An empty list means that the instrument is
+        fully unlocked: its flag goes to CLOSE (the legacy behavior), and a
+        role flag reads READY.
+        """
         now = _iso(_utcnow())
         with self._transaction():
             if self._read_flag(instrument) != Flag.LOCK:
-                return False
+                return None
             if key not in self._read_keys(instrument):
-                return False
+                return None
             self._conn.execute(
                 "UPDATE lock_keys SET active = 0, updated = ? WHERE instrument = ? AND key = ?",
                 (now, instrument, key),
@@ -216,12 +231,7 @@ class StateStore:
             remaining = self._read_keys(instrument)
             if not remaining:
                 self._write_flag(instrument, Flag.CLOSE)
-        if remaining:
-            # raised after the commit: the release of this key stands
-            raise StatusUpdateError(
-                f"{instrument}: released key {key!r}, still locked with key(s) {remaining}"
-            )
-        return True
+        return remaining
 
     def active_keys(self, instrument: str) -> list[str]:
         with self._lock:
@@ -234,7 +244,8 @@ class StateStore:
 
     def can_open(self, instrument: str | None = None) -> bool:
         """No instrument given: every registered instrument must be READY or
-        OPERATING.  Instrument given: it and the site must be."""
+        OPERATING.  Instrument given: it and the site must be, so a role
+        flag and the site must hold no lock key."""
         operational = (Flag.READY, Flag.OPERATING)
         if instrument is None:
             return all(

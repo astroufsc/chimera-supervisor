@@ -70,14 +70,13 @@ checklist:
         slit: closed            # slit/flap: open|closed
       - condition: flag
         instrument: site
-        is: ready               # is|is_not: unset|ready|operating|close|lock|error
+        is: ready               # role flags: is|is_not: ready|lock (a key held)
       - condition: flag
         instrument: dome
         is_not: lock
+      - condition: scheduler
+        state: [off, idle]      # the live state, read in the snapshot
     responses:
-      - action: set_flag
-        instrument: site
-        flag: ready
       - action: telescope
         do: unpark              # park|unpark|open_cover|close_cover|stop_tracking|slew
       - action: dome
@@ -131,7 +130,7 @@ Action catalog:
 | `DomeAction 7/8 parameter` | `action: lamp, do: switch_on/switch_off, lamp:` |
 | `TelescopeAction 0/1/2/3/7` | `action: telescope, do: unpark/park/open_cover/close_cover/stop_tracking` |
 | `TelescopeAction 5/6` | `action: telescope, do: slew, alt:/az:` or `ra:/dec:` |
-| `SetInstrumentFlag flag=1,3…` | `action: set_flag, instrument:, flag: ready/close/…` (names, not ints) |
+| `SetInstrumentFlag flag=1,3…` | `action: set_flag, instrument:, flag: ready/close/…` (names, not ints; refused on the role flags) |
 | `LockInstrument`/`UnlockInstrument` | `action: lock/unlock, instrument:, key:` |
 | `SendTelegram message` | `action: notify, message:` |
 | `SendPhoto path` | `action: send_photo, url:, message:` |
@@ -277,7 +276,22 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
   again.
 - Instrument locking: an instrument may hold several named keys; every key
   must be released before the flag leaves `lock`. Same behavior as before,
-  now in `StateStore` with tests.
+  now in `StateStore` with tests. Releasing one key while others remain is
+  not an error: `unlock` returns the keys that still hold the lock, so
+  `chimera-supervisor unlock` exits 0 and `/unlock` names them.
+- Flags keep only what a person or an item decided: the lock keys and the
+  free-form flags that items set (`set_flag`). The role flags (`site`,
+  `telescope`, `camera`, `dome`, `scheduler`, `robobs`, `ROLE_FLAGS` in
+  `core/flags.py`) hold only lock keys: `StateStore.get_flag` gives `lock`
+  while a key is held and `ready` otherwise, whatever value is stored, so a
+  new state database needs no flag set by hand. Nothing writes the state of
+  an instrument into a flag: the event watchers only broadcast and run the
+  event hooks, the actions write no flag, and there is no reset at boot.
+  The conditions on the live state (`dome`, `telescope`, `scheduler`,
+  `robobs`) replace the state tests. The loader refuses `set_flag` on a
+  role flag, `is:`/`is_not:` on `telescope`, `scheduler` and `robobs`, and
+  any value but `ready` and `lock` on `site`, `dome` and `camera`, and its
+  error names the condition to use.
 - Each flag method (`set_flag`, `lock`, `unlock`) does its reads and writes
   under the store's lock and in one sqlite transaction. The engine, the
   operator commands and the controller's bus methods write flags from
@@ -319,6 +333,10 @@ command, finds it closed and sends nothing.
   `ctx.require(role)` does.
 - `READS` in `core/snapshot.py` lists the keys of each role, with the
   function that reads each one. To read a new value, add a line there.
+- The `scheduler` and `robobs` conditions compare the snapshot's
+  scheduler `state` (a value of the core scheduler's `State` enum) and the
+  robobs `running` (its `is_running()`). They make no call, and an unknown
+  reading makes them unknown.
 - Each cycle logs, at debug level, how long the snapshot took. A failed
   read is logged as a warning when its error starts or changes, and once
   when it reads again.

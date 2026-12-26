@@ -36,12 +36,16 @@ checklist:
     - condition: flag
       instrument: dome
       is_not: lock
-    - condition: flag
-      instrument: scheduler
-      is_not: operating
-    - condition: flag
-      instrument: robobs
-      is_not: operating
+    - condition: scheduler
+      state:
+      - 'off'
+      - start
+      - idle
+      - stop
+      - stopping
+      - shutdown
+    - condition: robobs
+      running: false
     responses:
     - action: telescope
       do: unpark
@@ -58,9 +62,8 @@ checklist:
     - condition: time
       before: sunrise
       offset: 30m
-    - condition: flag
-      instrument: robobs
-      is: operating
+    - condition: robobs
+      running: true
     responses:
     - action: stop_all
   on_scheduler_error:

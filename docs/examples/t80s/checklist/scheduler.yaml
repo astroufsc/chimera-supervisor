@@ -16,9 +16,8 @@ checklist:
         offset: 12m
       - condition: dome
         slit: open
-      - condition: flag
-        instrument: scheduler
-        is_not: operating
+      - condition: scheduler
+        state: [off, idle]
     responses:
       - action: telescope
         do: open_cover
@@ -40,9 +39,8 @@ checklist:
         offset: 36m
       - condition: dome
         slit: open
-      - condition: flag
-        instrument: scheduler
-        is: operating
+      - condition: scheduler
+        state: [start, idle, busy]
     responses:
       - action: stop_all
 
@@ -59,9 +57,8 @@ checklist:
         offset: 48m
       - condition: dome
         slit: open
-      - condition: flag
-        instrument: scheduler
-        is_not: operating
+      - condition: scheduler
+        state: [off, idle]
     responses:
       - action: dome
         do: close_flap

@@ -43,6 +43,20 @@ class InstrumentOperationFlag(enum.Enum):
         return self.value
 
 
+#: the flags named after a role of the controller.  They hold only lock
+#: keys, never the state of an instrument, which the snapshot reads each
+#: cycle: a role flag is LOCK while it holds a key and READY otherwise.
+ROLE_FLAGS = ("site", "telescope", "camera", "dome", "scheduler", "robobs")
+
+#: role flag -> the condition that reads the state of its instrument
+STATE_CONDITIONS = {
+    "telescope": "condition: telescope",
+    "dome": "condition: dome",
+    "scheduler": "condition: scheduler",
+    "robobs": "condition: robobs",
+}
+
+
 # Index order of the legacy chimera.util.enum Enum — legacy configs and the old
 # status database store these integers (e.g. "flag: 1" meant READY).
 _LEGACY_FLAG_ORDER = [
