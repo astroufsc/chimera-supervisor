@@ -490,7 +490,7 @@ class Supervisor(ChimeraObject):
             self._alert(f"running {name!r}: {self._MANUAL_ONLY}")
         return self._run_item(name)
 
-    def _run_item(self, name: str) -> bool:
+    def _run_item(self, name: str, hook: bool = False) -> bool:
         """Run an item's responses immediately (skips its conditions).
 
         Serialised against the checklist cycle: this is reachable from the
@@ -502,18 +502,39 @@ class Supervisor(ChimeraObject):
 
         The wait is BOUNDED: an operator command that cannot get in says so
         instead of hanging the bot behind a slow cycle.
+
+        A hook (``hook``) runs by itself, like an automatic item: it is
+        skipped while the checklist is stopped or the item is inactive.  The
+        test runs under _cycle_lock, so a stop that comes while the hook
+        waits for a cycle also skips it.
         """
         if not self._cycle_lock.acquire(timeout=self._OPERATOR_LOCK_WAIT):
-            self.log.warning(
-                "run_action(%r): checklist cycle still busy after %.0f s; refusing",
-                name,
-                self._OPERATOR_LOCK_WAIT,
-            )
+            if hook:
+                message = "hook %r skipped: checklist cycle still busy after %.0f s"
+            else:
+                message = (
+                    "run_action(%r): checklist cycle still busy after %.0f s; refusing"
+                )
+            self.log.warning(message, name, self._OPERATOR_LOCK_WAIT)
             return False
         try:
+            if hook and self._hook_skipped(name):
+                return False
             return self.engine.run_action(name)
         finally:
             self._cycle_lock.release()
+
+    def _hook_skipped(self, name: str) -> bool:
+        """Log and return True when the hook ``name`` must not run now.
+        The caller holds _cycle_lock."""
+        item = self.engine.item(name)
+        if not self._running:
+            self.log.warning("hook %r skipped: the checklist is stopped", name)
+            return True
+        if item is not None and not item.active:
+            self.log.warning("hook %r skipped: the item is inactive", name)
+            return True
+        return False
 
     def items(self) -> list[str]:
         return [item.name for item in self.engine.items]
@@ -669,7 +690,11 @@ class Supervisor(ChimeraObject):
         on the bus dispatch pool; running responses (which issue further bus
         requests) inline there can exhaust the pool and deadlock the bus."""
         threading.Thread(
-            target=self._run_item, args=(name,), name=f"hook-{name}", daemon=True
+            target=self._run_item,
+            args=(name,),
+            kwargs={"hook": True},
+            name=f"hook-{name}",
+            daemon=True,
         ).start()
 
     def _watch_tracking_stopped(self, status):
