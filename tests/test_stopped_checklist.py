@@ -363,3 +363,47 @@ def test_a_stop_while_the_worker_waits_for_the_lock_runs_no_cycle(supervisor):
     worker.join(timeout=5)
 
     assert cycles == []
+
+
+def run_one_cycle(supervisor, before_the_cycle=lambda: None):
+    """Run the worker until it has called run_cycle() once, with
+    ``before_the_cycle`` called just before the call: after the worker
+    decided to run the cycle, before the cycle starts.  Return the items
+    that the cycle evaluated."""
+    engine = supervisor.engine
+    evaluated = []
+    engine.evaluate_item = lambda item: evaluated.append(item.name)
+    run_cycle = engine.run_cycle
+    done = threading.Event()
+
+    def cycle():
+        try:
+            before_the_cycle()
+            run_cycle()
+        finally:
+            done.set()
+
+    engine.run_cycle = cycle
+    worker = threading.Thread(target=supervisor._work_loop, daemon=True)
+    supervisor._trigger.set()
+    worker.start()
+    assert done.wait(timeout=5)
+    supervisor._shutdown.set()
+    worker.join(timeout=5)
+    return evaluated
+
+
+def test_a_stop_after_the_worker_decided_to_run_ends_the_cycle(supervisor):
+    evaluated = run_one_cycle(
+        supervisor, before_the_cycle=lambda: supervisor.stop_checklist("ana")
+    )
+
+    assert evaluated == []
+
+
+def test_an_abort_while_the_checklist_runs_does_not_block_the_next_cycle(
+    supervisor,
+):
+    supervisor.engine.abort()  # an abort that is not a stop
+
+    assert run_one_cycle(supervisor) == ["close_on_rain"]

@@ -285,6 +285,11 @@ it runs again from its first response if its conditions still hold. A
 manual `run_action` (`/run`) does not read `must_stop`, so it still works
 while the checklist is stopped.
 
+`stop_checklist` sets `_running` to False before it sets `must_stop`. The
+worker clears `must_stop` under the cycle lock before it tests `_running`,
+and `run_cycle()` does not clear it. A stop that comes after that test thus
+ends the cycle, and an abort while the checklist runs ends one cycle only.
+
 Commands are only accepted from the configured chat ids (the legacy bot
 accepted `/run` from anyone). No telegram import happens unless a token is
 configured.

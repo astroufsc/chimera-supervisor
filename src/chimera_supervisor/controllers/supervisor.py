@@ -256,8 +256,11 @@ class Supervisor(ChimeraObject):
             if not self._running or self._shutdown.is_set():
                 continue
             with self._cycle_lock:
-                # test again: a stop that came while this thread waited for
-                # the lock set must_stop, and run_cycle() clears it
+                # clear the stop of an earlier cycle first, then test again:
+                # run_cycle() does not clear must_stop, so a stop that comes
+                # after this test ends the cycle, and a stop that came while
+                # this thread waited for the lock runs no cycle
+                self.engine.must_stop.clear()
                 if not self._running or self._shutdown.is_set():
                     continue
                 try:

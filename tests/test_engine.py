@@ -307,6 +307,9 @@ def test_a_stop_during_a_response_ends_the_item():
     assert ctx.flags.item_status("open_up") is None
 
     ctx.notifier.broadcast = broadcast
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()  # run_cycle() keeps the stop
+    engine.must_stop.clear()  # the worker clears it before the next cycle
     engine.run_cycle()
     assert ctx.notifier.messages == ["first", "first", "second"]
 

@@ -99,8 +99,11 @@ class Engine:
     # ------------------------------------------------------------------
 
     def run_cycle(self) -> None:
-        """Evaluate every active automatic item once."""
-        self.must_stop.clear()
+        """Evaluate every active automatic item once.
+
+        A set ``must_stop`` ends the cycle.  This method does not clear it:
+        the caller clears it before it decides to run a cycle, so a stop that
+        comes after that decision is kept."""
         for item in self.items:
             if self.must_stop.is_set():
                 raise CheckAbortedError("checklist cycle aborted")
