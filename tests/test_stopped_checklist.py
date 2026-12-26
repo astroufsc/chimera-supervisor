@@ -64,7 +64,9 @@ def supervisor(tmp_path):
 
 
 def test_stop_and_start_are_announced_and_shown_in_info(supervisor):
-    assert supervisor.status_summary().startswith("Checklist: running\n")
+    assert supervisor.status_summary().startswith(
+        "Checklist: running, 1 automatic item\n"
+    )
 
     supervisor.stop_checklist("ana (CLI)")
     [stopped] = supervisor.notifier.messages
@@ -74,7 +76,8 @@ def test_stop_and_start_are_announced_and_shown_in_info(supervisor):
     supervisor.clock = T0 + datetime.timedelta(hours=2, minutes=5)
     info = supervisor.status_summary()
     assert info.splitlines()[0] == (
-        "Checklist: STOPPED by ana (CLI) since 2026-07-06 03:00 UTC (2h5m ago)"
+        "Checklist: STOPPED by ana (CLI) since 2026-07-06 03:00 UTC (2h5m ago), "
+        "1 automatic item"
     )
     assert "Instrument flags:" in info
 
@@ -82,7 +85,33 @@ def test_stop_and_start_are_announced_and_shown_in_info(supervisor):
     started = supervisor.notifier.messages[-1]
     assert "Checklist STARTED again by bo (CLI)" in started
     assert "2026-07-06 03:00 UTC (2h5m ago)" in started
-    assert supervisor.status_summary().startswith("Checklist: running\n")
+    assert supervisor.status_summary().startswith(
+        "Checklist: running, 1 automatic item\n"
+    )
+
+
+def first_line(supervisor):
+    return supervisor.status_summary().splitlines()[0]
+
+
+def test_info_counts_the_automatic_items_that_are_active(supervisor):
+    supervisor.activate("close_on_dew")
+    assert first_line(supervisor) == "Checklist: running, 2 automatic items"
+
+    supervisor.deactivate("close_on_dew")
+    supervisor.deactivate("close_on_rain")
+    assert first_line(supervisor) == "Checklist: running, no automatic items"
+
+
+def test_info_shows_an_empty_checklist(supervisor):
+    supervisor.engine.load([])
+    assert first_line(supervisor) == "Checklist: EMPTY, no item is loaded"
+
+    supervisor.stop_checklist("ana")
+    assert first_line(supervisor) == (
+        "Checklist: STOPPED by ana since 2026-07-06 03:00 UTC (1m ago), "
+        "EMPTY, no item is loaded"
+    )
 
 
 def test_a_second_stop_keeps_the_first_time_and_says_nothing(supervisor):
