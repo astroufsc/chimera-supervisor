@@ -14,12 +14,15 @@ import logging
 import logging.handlers
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from chimera.controllers.scheduler.states import State as SchedState
 from chimera.controllers.scheduler.status import SchedulerStatus
 from chimera.core.chimeraobject import ChimeraObject
 from chimera.core.constants import SYSTEM_CONFIG_DIRECTORY
 from chimera.core.event import event
+from chimera.core.exceptions import BusDeadException
+from chimera.core.state import State
 from chimera.interfaces.telescope import TelescopeStatus
 
 from chimera_supervisor.core import checklist
@@ -132,7 +135,9 @@ class Supervisor(ChimeraObject):
         self.store = StateStore(self["state_db"])
 
         for role in _ROLES:
-            if self[role] is None:
+            # chimera stores None as the text "None" for a key whose default
+            # is a text
+            if self[role] in (None, "None"):
                 continue
             locations = [
                 loc.strip() for loc in str(self[role]).split(",") if loc.strip()
@@ -354,41 +359,72 @@ class Supervisor(ChimeraObject):
 
     #: seconds each configured role has to answer the ping
     _PING_TIMEOUT = 5.0
+    #: seconds between two looks at a bus that does not serve yet
+    _BUS_POLL = 1.0
 
     def _ping_roles(self) -> None:
         """Ping every configured role once, on a thread of its own.
 
         A proxy connects only at its first call, so a configured instrument
-        that does not answer is otherwise found only when a condition that
-        reads it fails.  The thread keeps slow pings from delaying the start
-        or the reload.
+        that is down is otherwise found only when a condition that reads it
+        fails.  The thread keeps slow pings from delaying the start or the
+        reload.
         """
         threading.Thread(
-            target=self._broadcast_silent_roles, name="supervisor-ping", daemon=True
+            target=self._broadcast_down_roles, name="supervisor-ping", daemon=True
         ).start()
 
-    def _broadcast_silent_roles(self) -> None:
-        """Broadcast the configured role locations that do not answer a ping."""
-        silent = []
-        for role in _ROLES:
-            for location in self._locations.get(role, []):
-                try:
-                    answered = self.get_proxy(location).ping(timeout=self._PING_TIMEOUT)
-                except Exception:
-                    answered = False
-                if not answered:
-                    silent.append(f"{role} ({location})")
-        if not silent:
-            self.log.info("every configured role answered the ping")
+    def _broadcast_down_roles(self) -> None:
+        """Broadcast the configured role locations that are not running."""
+        roles = [
+            (role, location)
+            for role in _ROLES
+            for location in self._locations.get(role, [])
+        ]
+        if not roles or not self._wait_for_bus():
             return
-        message = "supervisor role(s) configured but NOT answering: " + ", ".join(
-            silent
-        )
+        # all at once, so a host that is down does not delay the others
+        with ThreadPoolExecutor(len(roles), "supervisor-ping") as pool:
+            states = list(pool.map(lambda role: self._ping_state(role[1]), roles))
+        down = [
+            f"{role} ({location}: {state or 'no answer'})"
+            for (role, location), state in zip(roles, states, strict=True)
+            if state != State.RUNNING
+        ]
+        if not down:
+            self.log.info("every configured role is running")
+            return
+        message = "supervisor role(s) configured but NOT running: " + ", ".join(down)
         self.log.error(message)
         try:
             self.notifier.broadcast(message)
         except Exception:
-            self.log.exception("could not broadcast silent-role alert")
+            self.log.exception("could not broadcast down-role alert")
+
+    def _ping_state(self, location: str) -> State | None:
+        """The state of the object at ``location``, or None when it does not
+        answer."""
+        try:
+            return self.get_proxy(location).ping_state(timeout=self._PING_TIMEOUT)
+        except Exception as e:
+            self.log.warning("could not ping %s: %s", location, e)
+            return None
+
+    def _wait_for_bus(self) -> bool:
+        """Wait until the bus of this controller serves; False at shutdown.
+
+        chimera serves the bus only after it started every controller, so the
+        first control() tick can come before that, when nothing answers.
+        """
+        me = self.get_proxy()
+        while not self._shutdown.is_set():
+            try:
+                if me.ping_state(timeout=self._PING_TIMEOUT) is not None:
+                    return True
+            except BusDeadException:
+                return False
+            self._shutdown.wait(self._BUS_POLL)
+        return False
 
     def _build_context(self) -> Context:
         return Context(
@@ -424,8 +460,7 @@ class Supervisor(ChimeraObject):
             self.engine.ctx = self._build_context()
             self.engine.load(items)
         if self._events_connected:
-            # before the first control() tick the bus does not serve yet,
-            # and that tick pings the roles itself
+            # the first control() tick pings the roles itself
             self._ping_roles()
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "

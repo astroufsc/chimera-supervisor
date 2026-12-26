@@ -172,11 +172,13 @@ freq:                    unchanged (Hz)
 max_weather_age:         was max_mins (minutes)
 ```
 
-At start (the first `control()` tick, when the bus serves) and after each
-checklist reload, the controller pings every configured role location once,
-on a thread of its own, with a 5 s timeout. It broadcasts the locations that
-do not answer, so an instrument that is down is known before a condition
-reads it.
+At start and after each checklist reload, the controller pings every
+configured role location once, on a thread of its own, with a 5 s timeout. At
+start it first waits until its bus serves. It broadcasts the locations that do
+not answer and those whose object is not running, for example because its
+start failed, so an instrument that is down is known before a condition reads
+it. The `telescope`, `camera` and `dome` roles have a default location, which is
+pinged too, so a site without one of them sets that role to `None`.
 
 ## Repository split
 
