@@ -239,6 +239,11 @@ Flags stored as names (`"ready"`), not enum ints — survives enum reordering.
 - Instrument locking: an instrument may hold several named keys; every key
   must be released before the flag leaves `lock`. Same behavior as before,
   now in `StateStore` with tests.
+- Each flag method (`set_flag`, `lock`, `unlock`) does its reads and writes
+  under the store's lock and in one sqlite transaction. The engine, the
+  operator commands and the controller's bus methods write flags from
+  different threads, and a write that decides from a read must not let
+  another writer run in between.
 
 ## Operator interfaces (Telegram now, Slack-ready)
 
