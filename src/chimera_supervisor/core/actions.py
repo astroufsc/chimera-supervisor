@@ -779,14 +779,30 @@ class AskOperatorAction(Action):
 _OUTPUT_NAME = re.compile(r"\d{8}T\d{6}Z-.*\.log")
 
 
-def _prune_outputs(directory: str, before: datetime.datetime) -> None:
-    """Delete the run_script output files of runs started before ``before``
-    (the start time is the first 16 characters of the name)."""
+def _prune_outputs(directory: str, before: datetime.datetime, max_bytes: int) -> None:
+    """Delete the run_script output files of runs started before ``before``,
+    then the oldest of the others until they hold at most ``max_bytes``.
+
+    The start time is the first 16 characters of the name, so the names sort
+    from the oldest to the newest.
+    """
     cutoff = f"{before:%Y%m%dT%H%M%SZ}"
-    for entry in os.scandir(directory):
-        if _OUTPUT_NAME.fullmatch(entry.name) and entry.name[:16] < cutoff:
-            with contextlib.suppress(OSError):
+    kept = []
+    for entry in sorted(os.scandir(directory), key=lambda entry: entry.name):
+        if not _OUTPUT_NAME.fullmatch(entry.name):
+            continue
+        with contextlib.suppress(OSError):
+            if entry.name[:16] < cutoff:
                 os.remove(entry.path)
+            else:
+                kept.append((entry.path, entry.stat().st_size))
+    total = sum(size for _, size in kept)
+    for path, size in kept:
+        if total <= max_bytes:
+            break
+        with contextlib.suppress(OSError):
+            os.remove(path)
+            total -= size
 
 
 def _create_output(path: str) -> IO[bytes]:
@@ -800,8 +816,9 @@ class _OutputCopy(threading.Thread):
 
     The file is ``<stem>.log`` (``<stem>-1.log`` and so on when the name is
     taken).  It is created at the first byte, so a run with no output leaves
-    no file.  When the file cannot be created or written, the copy gives it
-    up and logs why.  In all cases the thread reads the pipe to
+    no file.  Past ``limit`` bytes, one line says that the output was cut and
+    the rest is not written.  When the file cannot be created or written, the
+    copy gives it up and logs why.  In all cases the thread reads the pipe to
     its end: the script never blocks on a full pipe and never sees an error
     of the file.
     """
@@ -813,6 +830,7 @@ class _OutputCopy(threading.Thread):
         self,
         pipe: IO[bytes],
         stem: str | None,
+        limit: int,
         tail_bytes: int,
         script: str,
         log: logging.Logger,
@@ -820,6 +838,7 @@ class _OutputCopy(threading.Thread):
         super().__init__(name=f"run_script output:{script[:40]}", daemon=True)
         self._pipe = pipe
         self._stem = stem
+        self._limit = limit
         self._tail_bytes = tail_bytes
         self._script = script
         self._log = log
@@ -827,12 +846,14 @@ class _OutputCopy(threading.Thread):
         self._tail = bytearray()
         self._file: IO[bytes] | None = None
         self._path: str | None = None
+        self._written = 0
+        self._at_line_start = True
         self._done = stem is None  # nothing more goes to the file
 
     @property
     def path(self) -> str | None:
-        """The file with the whole output, or None when there was no output
-        or the file could not be created or written."""
+        """The file with the whole output (cut at the limit), or None when
+        there was no output or the file could not be created or written."""
         return self._path
 
     def tail(self) -> str:
@@ -856,7 +877,18 @@ class _OutputCopy(threading.Thread):
         try:
             if self._file is None:
                 self._file = self._create()
-            self._file.write(chunk)
+            room = self._limit - self._written
+            head = chunk[:room]
+            self._file.write(head)
+            self._written += len(head)
+            if head:
+                self._at_line_start = head.endswith(b"\n")
+            if len(chunk) > room:
+                note = f"[run_script: output cut after {self._limit} bytes]\n"
+                if not self._at_line_start:
+                    note = "\n" + note
+                self._file.write(note.encode())
+                self._done = True
             self._file.flush()
         except OSError as e:
             self._log.warning(
@@ -907,6 +939,10 @@ class RunScriptAction(Action):
     _MAX_LOG_OUTPUT: ClassVar[int] = 4000
     #: how long the file with a run's whole output is kept
     _KEEP_OUTPUT: ClassVar[datetime.timedelta] = datetime.timedelta(days=14)
+    #: the largest file kept for one run; the rest of the output is dropped
+    _MAX_OUTPUT_FILE: ClassVar[int] = 10 * 1024 * 1024
+    #: the largest size of the output directory; the oldest files go first
+    _MAX_OUTPUT_DIR: ClassVar[int] = 200 * 1024 * 1024
     #: after a kill, how long to wait for a process outside the group that
     #: still holds the output pipe
     _AFTER_KILL: ClassVar[float] = 1.0
@@ -980,9 +1016,10 @@ class RunScriptAction(Action):
         run that starts now, or None when it is not kept.
 
         The file is in ``ctx.script_output_dir``, named by the UTC start time
-        and the script.  Files older than ``_KEEP_OUTPUT`` are deleted there
-        first.  When the directory cannot be used, the output is not kept and
-        the script runs anyway.
+        and the script.  Old files are deleted there first: those older than
+        ``_KEEP_OUTPUT``, then the oldest until a whole new output fits in
+        ``_MAX_OUTPUT_DIR``.  When the directory cannot be used, the output is
+        not kept and the script runs anyway.
         """
         directory = ctx.script_output_dir
         if not directory:
@@ -994,7 +1031,11 @@ class RunScriptAction(Action):
         name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:40]
         try:
             os.makedirs(directory, exist_ok=True)
-            _prune_outputs(directory, now - self._KEEP_OUTPUT)
+            _prune_outputs(
+                directory,
+                now - self._KEEP_OUTPUT,
+                self._MAX_OUTPUT_DIR - self._MAX_OUTPUT_FILE,
+            )
         except OSError as e:
             ctx.log.warning(
                 "run_script: cannot keep the output of %s in %s: %s",
@@ -1036,6 +1077,7 @@ class RunScriptAction(Action):
             copy = _OutputCopy(
                 proc.stdout,
                 stem,
+                limit=self._MAX_OUTPUT_FILE,
                 # enough bytes for _MAX_LOG_OUTPUT characters of any encoding
                 tail_bytes=4 * self._MAX_LOG_OUTPUT,
                 script=self.path,

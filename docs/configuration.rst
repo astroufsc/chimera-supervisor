@@ -234,8 +234,15 @@ the pipe to a file of its own for each run in
 ``~/.chimera/supervisor_script_output/``, named by the UTC start time and the
 script, for example ``20260801T221500Z-plan.sh.log``, also when the timeout
 killed the script. The message and the log line name that file. A run with no
-output leaves no file. Files older than 14 days are deleted when a new run
-starts.
+output leaves no file. Two limits keep the directory small:
+
+* One file holds at most 10 MB (``RunScriptAction._MAX_OUTPUT_FILE``). Past
+  that, a line in the file says that the output was cut. The supervisor keeps
+  reading the pipe and drops the rest, so the script never waits on a full
+  pipe. The end of the output is still in the message and the log.
+* The directory holds at most 200 MB (``RunScriptAction._MAX_OUTPUT_DIR``).
+  Before each run, files older than 14 days are deleted, and then the oldest
+  files until a whole new output fits.
 
 When the file cannot be created or written, for example on a full disk, the
 supervisor stops writing it and logs why. The script goes on as if nothing

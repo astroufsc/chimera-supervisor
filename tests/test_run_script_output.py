@@ -15,7 +15,7 @@ import time
 import pytest
 
 from chimera_supervisor.core import actions
-from chimera_supervisor.core.actions import parse_action
+from chimera_supervisor.core.actions import RunScriptAction, parse_action
 from chimera_supervisor.core.exceptions import ActionError
 
 from .fakes import make_context
@@ -321,6 +321,46 @@ def test_the_script_runs_when_its_file_cannot_be_created(tmp_path, monkeypatch, 
     assert "status 2" in message and message.endswith("broken")
     assert "Whole output" not in message
     assert "cannot keep the output" in caplog.text
+
+
+def test_one_output_is_cut_at_its_size_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(RunScriptAction, "_MAX_OUTPUT_FILE", 1000)
+    out = tmp_path / "out"
+    ctx = make_context(script_output_dir=str(out))
+    noisy = script(tmp_path, "noisy.sh", "seq 1 200000\necho 'the last line'\nexit 1")
+
+    with pytest.raises(ActionError, match="status 1"):
+        run({"action": "run_script", "path": noisy, "timeout": "10s"}, ctx)
+
+    [kept] = outputs(out)
+    whole = kept.read_bytes()
+    lines = whole.decode().splitlines()
+    assert whole.startswith(b"1\n2\n3\n")
+    assert lines[-1].startswith("[run_script: output cut")
+    assert len(whole) < 1000 + 100
+    [message] = [m for m in ctx.notifier.messages if "status 1" in m]
+    assert message.endswith("199999\n200000\nthe last line")
+
+
+def test_the_oldest_outputs_go_when_the_directory_is_full(tmp_path, monkeypatch):
+    monkeypatch.setattr(RunScriptAction, "_MAX_OUTPUT_FILE", 1000)
+    monkeypatch.setattr(RunScriptAction, "_MAX_OUTPUT_DIR", 3000)
+    out = tmp_path / "out"
+    out.mkdir()
+    now = datetime.datetime.now(datetime.UTC)
+    old = [
+        out / f"{now - datetime.timedelta(hours=hours):%Y%m%dT%H%M%SZ}-plan.sh.log"
+        for hours in (4, 3, 2, 1)
+    ]
+    for path in old:
+        path.write_text("x" * 800)
+    ctx = make_context(script_output_dir=str(out))
+
+    run({"action": "run_script", "path": "echo hi", "quiet": True}, ctx)
+
+    # room for a whole output of the new run: at most 2000 bytes stay
+    assert [path.exists() for path in old] == [False, False, True, True]
+    assert len(outputs(out)) == 3
 
 
 def test_the_supervisor_kills_its_scripts_when_it_stops(tmp_path):
