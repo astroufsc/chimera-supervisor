@@ -47,8 +47,28 @@ New system: the Supervisor `__config__` gets `checklist_dir` (default
 `~/.chimera/supervisor`). At `__start__` (and on `reload`, also exposed via
 Telegram `/reload` and the CLI), every `*.yaml` in that directory is parsed and
 validated. The files are the single source of truth; nothing about definitions
-is ever written anywhere else. Malformed files are reported and skipped as a
-whole (never half-loaded).
+is ever written anywhere else. A load is all or nothing. When any file fails
+(a parse error, a key written twice in one mapping, or an item name that is
+repeated in one file or across files),
+the supervisor broadcasts which files failed and why, and:
+
+- on reload, the whole running checklist keeps running unchanged;
+- at start, the engine takes the items of the files that loaded for manual
+  runs only (`Engine.load_manual`), and runs no automatic item until a reload
+  loads every file. Manual commands and the event hooks keep working. Each
+  manual run (Telegram `/run`, the CLI `run`) broadcasts the alert again, and
+  `status_summary()` (`/info`, the CLI `status`) shows the state. A hook
+  run sends no alert, because a hook can fire many times a night.
+
+Only a load where every file loads replaces the items (`Engine.load`), and
+only that load drops the stored state (`item_state`, `condition_state`) of
+items that are gone. A failed load keeps the stored status and `for:` timers
+of every item. A load holds the cycle lock from the read of the files until
+the engine has the new items, so two reloads at the same time load in turn
+and the files read last are the ones that run. Every parse error, a plain
+`ValueError` from a value parser or from YAML included, becomes a
+`ConfigError` with the file name. The Telegram bot starts last in
+`__start__`, so it never answers for a supervisor whose start failed.
 
 ### New format
 
@@ -273,7 +293,10 @@ supervisor logic:
   (flood control), the sender waits as long as Telegram asks and sends the
   same message again. `ask` waits up to 30 s for the messages queued before
   the question. It sends the question itself, with the same retry after a
-  429, and the retry waits count against the timeout of the question. When
+  429, and the retry waits count against the timeout of the question. Every
+  text, caption and answer is cut to the length that Telegram accepts
+  (4096 characters, 1024 for a caption) and ends in "...", because
+  Telegram refuses a longer one. The log keeps the full text. When
   the bot fails to start, or its polling task ends, its thread starts a new
   bot after 5 s, doubling with each failure in a row up to 5 min, and logs
   only the first failure of a row as an error. A future

@@ -21,8 +21,6 @@ import pathlib
 import random
 import sys
 
-import yaml
-
 from chimera_supervisor.core import checklist, legacy
 from chimera_supervisor.core.exceptions import ConfigError
 
@@ -120,12 +118,7 @@ def cmd_validate(args) -> int:
 
     for path in paths:
         try:
-            doc = yaml.safe_load(path.read_text())
-        except (OSError, yaml.YAMLError) as e:
-            print(f"FAIL  {path}: {e}")
-            failures += 1
-            continue
-        try:
+            doc = checklist.read_document(path)
             if checklist.is_legacy_document(doc):
                 items, _, warnings = legacy.convert_file(path)
                 note = (

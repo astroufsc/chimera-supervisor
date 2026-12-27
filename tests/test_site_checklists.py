@@ -54,8 +54,10 @@ def test_site_checklist_loads(site):
     per_file, automatic = EXPECTED[site]
     directory = SITES / site
 
-    items = load_directory(directory)
+    loaded = load_directory(directory)
 
+    assert loaded.errors == {}
+    items = loaded.items
     counts = collections.Counter(pathlib.Path(item.source).name for item in items)
     assert dict(counts) == per_file
     assert sorted(path.name for path in directory.glob("*.yaml")) == sorted(per_file)
