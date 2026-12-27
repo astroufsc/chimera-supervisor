@@ -9,8 +9,13 @@ context built from fakes; the ``Supervisor`` controller builds one from live
 chimera proxies.
 """
 
+import contextlib
 import datetime
 import logging
+import os
+import signal
+import subprocess
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -50,6 +55,58 @@ class Notifier(Protocol):
         ...
 
 
+def _all_pids() -> list[int]:
+    """The ids of every process: from /proc where there is one (Linux, also
+    without ps), else from ps."""
+    if os.path.isdir("/proc"):
+        return [int(name) for name in os.listdir("/proc") if name.isdigit()]
+    ps = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, timeout=10)
+    return [int(pid) for pid in ps.stdout.split()]
+
+
+def kill_session(sid: int) -> None:
+    """Kill the process group ``sid``, then the processes of its session that
+    left the group."""
+    with contextlib.suppress(OSError):
+        os.killpg(sid, signal.SIGKILL)
+    try:
+        pids = _all_pids()
+    except (OSError, subprocess.SubprocessError):
+        return  # no list of processes: only the group is killed
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            if os.getsid(pid) == sid:
+                os.kill(pid, signal.SIGKILL)
+
+
+class ScriptGroups:
+    """The process groups of the ``run_script`` runs that have not ended, so
+    that the supervisor can kill them when it stops."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._groups: set[int] = set()
+        self.stopped = False  # kill() ran: the supervisor stops
+
+    def add(self, pgid: int) -> None:
+        with self._lock:
+            self._groups.add(pgid)
+        if self.stopped:
+            kill_session(pgid)
+
+    def discard(self, pgid: int) -> None:
+        with self._lock:
+            self._groups.discard(pgid)
+
+    def kill(self) -> None:
+        """Kill every run that has not ended, and each run added later."""
+        self.stopped = True
+        with self._lock:
+            groups = list(self._groups)
+        for pgid in groups:
+            kill_session(pgid)
+
+
 @dataclass
 class Context:
     """Everything a condition or action may need at evaluation time.
@@ -78,6 +135,13 @@ class Context:
 
     #: measurements older than this are considered stale
     max_weather_age: datetime.timedelta = datetime.timedelta(minutes=10)
+
+    #: directory where run_script keeps the whole output of each run in a
+    #: file of its own; None keeps only the excerpts in the log and messages
+    script_output_dir: str | None = None
+
+    #: the process groups of the run_script runs that have not ended
+    scripts: ScriptGroups = field(default_factory=ScriptGroups)
 
     #: resolve an arbitrary chimera location ("/FanClass/name") to a proxy
     resolve: Callable[[str], Any] = lambda location: None

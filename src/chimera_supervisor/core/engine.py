@@ -210,6 +210,8 @@ class Engine:
             ok = True
             try:
                 response.execute(self.ctx)
+            except CheckAbortedError:
+                raise  # the supervisor stops: the item is not stored as run
             except ActionError as e:
                 self.log.warning(
                     "[%s] response %s failed: %s", item.name, response.kind, e
