@@ -58,6 +58,15 @@ _LATE_AFTER = datetime.timedelta(minutes=1)
 #: so that a question comes after the photo or message that it is about
 _ASK_QUEUE_WAIT = 30.0
 
+
+def _clip(
+    text: str, limit: int = telegram.constants.MessageLimit.MAX_TEXT_LENGTH
+) -> str:
+    """Cut a text to the longest one that Telegram accepts: Telegram refuses
+    a longer text, and the message is then lost.  The log keeps the full
+    text."""
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
 #: the name that python-telegram-bot gives the task that polls Telegram
 _POLLING_TASK = "Updater:start_polling:polling_task"
 
@@ -391,6 +400,12 @@ class TelegramNotifier:
         a message that could only go out again after it is given up.
         """
         wake = wake if wake is not None else self._stopping
+        if kwargs.get("text") is not None:
+            kwargs["text"] = _clip(kwargs["text"])
+        if kwargs.get("caption") is not None:
+            kwargs["caption"] = _clip(
+                kwargs["caption"], telegram.constants.MessageLimit.CAPTION_LENGTH
+            )
         while True:
             try:
                 call = getattr(self._app.bot, method)(chat_id=chat_id, **kwargs)
@@ -632,7 +647,7 @@ class TelegramNotifier:
         try:
             await self._app.bot.send_message(
                 chat_id=update.effective_chat.id,
-                text=(
+                text=_clip(
                     f"{command} was sent at {sent}. It is too old and did not "
                     "run. Send it again if it is still needed."
                 ),
@@ -651,7 +666,7 @@ class TelegramNotifier:
                 ]
             )
         await self._app.bot.send_message(
-            chat_id=chat_id, text=reply.text, reply_markup=markup
+            chat_id=chat_id, text=_clip(reply.text), reply_markup=markup
         )
 
     async def _on_button(self, update: telegram.Update, context) -> None:
@@ -668,7 +683,7 @@ class TelegramNotifier:
             reply = await asyncio.to_thread(
                 self._commands.handle_button, data[len("cmd:") :]
             )
-            await query.edit_message_text(reply.text)
+            await query.edit_message_text(_clip(reply.text))
             return
 
         if data.startswith("ask:"):
@@ -699,7 +714,9 @@ class TelegramNotifier:
         for message in pending.messages:
             try:
                 await self._app.bot.edit_message_text(
-                    text=text, chat_id=message.chat_id, message_id=message.message_id
+                    text=_clip(text),
+                    chat_id=message.chat_id,
+                    message_id=message.message_id,
                 )
             except Exception:
                 pass

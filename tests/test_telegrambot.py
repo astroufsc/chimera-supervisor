@@ -43,12 +43,16 @@ class FakeBot:
 
     async def send_message(self, chat_id, text, reply_markup=None):
         self._flood_control()
+        if len(text) > 4096:
+            raise telegram.error.BadRequest("Message is too long")
         self.sent.append(("text", chat_id, text))
 
     async def send_photo(self, chat_id, photo, caption=None):
         while not self.photo_gate.is_set():
             await asyncio.sleep(0.01)
         self._flood_control()
+        if caption is not None and len(caption) > 1024:
+            raise telegram.error.BadRequest("Message caption is too long")
         self.sent.append(("photo", chat_id, photo, caption))
 
 
@@ -144,6 +148,13 @@ class FakeBotApi(telegram.request.BaseRequest):
                 "parameters": {"retry_after": retry_after},
             }
             return 429, json.dumps(answer).encode()
+        elif endpoint == "sendMessage" and len(parameters["text"]) > 4096:
+            answer = {
+                "ok": False,
+                "error_code": 400,
+                "description": "Bad Request: message is too long",
+            }
+            return 400, json.dumps(answer).encode()
         elif endpoint == "sendMessage":
             chat_id, text = parameters["chat_id"], parameters["text"]
             self.sent.append((chat_id, text))
@@ -650,3 +661,41 @@ def test_a_retry_of_a_question_ends_with_the_timeout_of_the_question(
     assert answers == ["no"]
     assert time.monotonic() - started < 3.0
     assert bot_api.sent == []
+
+
+def test_a_long_text_is_cut_to_what_telegram_accepts():
+    assert telegrambot._clip("x" * 4096) == "x" * 4096
+    assert telegrambot._clip("x" * 5000) == "x" * 4093 + "..."
+    assert telegrambot._clip("x" * 2000, 1024) == "x" * 1021 + "..."
+
+
+def test_a_long_broadcast_and_a_long_caption_go_out_cut(make_notifier, tmp_path):
+    photo = tmp_path / "allsky.jpg"
+    photo.write_bytes(b"jpeg bytes")
+    app = FakeApplication()
+    notifier = make_notifier(app)
+    notifier.start()
+
+    notifier.broadcast("x" * 5000)
+    notifier.broadcast_photo(str(photo), "y" * 2000)
+
+    assert wait_for(lambda: len(app.bot.sent) == 2 * len(CHATS))
+    texts = [entry[2] for entry in app.bot.sent if entry[0] == "text"]
+    captions = [entry[3] for entry in app.bot.sent if entry[0] == "photo"]
+    assert texts == ["x" * 4093 + "..."] * len(CHATS)
+    assert captions == ["y" * 1021 + "..."] * len(CHATS)
+
+
+def test_a_long_answer_to_a_command_goes_out_cut(make_notifier, bot_api):
+    supervisor = FakeSupervisor()
+    supervisor.reload_checklist = lambda: "checklist reload FAILED\n" + "x" * 5000
+    bot_api.updates = [command(1, "/reload", datetime.timedelta(seconds=5))]
+    notifier = make_notifier(supervisor=supervisor)
+    notifier.start()
+
+    assert wait_for(lambda: bot_api.sent)
+    [(chat, text)] = bot_api.sent
+    assert chat == CHATS[0]
+    assert len(text) == 4096
+    assert text.startswith("checklist reload FAILED")
+    assert text.endswith("...")
