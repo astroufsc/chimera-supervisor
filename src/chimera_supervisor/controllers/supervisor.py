@@ -132,8 +132,9 @@ class Supervisor(ChimeraObject):
         # guards _running, _stopped, _deactivated and the `active` of each
         # item, which the bus and Telegram threads change. Each change, and
         # each read of more than one of them, holds it. It is held only for
-        # short work, never for a cycle or a broadcast, and it is taken
-        # after _cycle_lock, never before.
+        # short work, never for a cycle, and it is taken after _cycle_lock,
+        # never before. A change is announced under it (a broadcast only
+        # queues), so the messages keep the order of the changes.
         self._switch_lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -440,13 +441,13 @@ class Supervisor(ChimeraObject):
             except ConfigError as e:
                 loaded = checklist.LoadedChecklist()
                 errors = [str(e)]
-            changes = []
             if not errors:
                 self.engine.ctx = self._build_context()
                 with self._switch_lock:
                     before = {item.name: item.active for item in self.engine.items}
                     self.engine.load(loaded.items)
-                    changes = self._reloaded(before)
+                    for change in self._reloaded(before):
+                        self._announce(change)
             elif at_start:
                 self.engine.load_manual(loaded.items)
             manual_only = self.engine.manual_only
@@ -462,8 +463,6 @@ class Supervisor(ChimeraObject):
             )
             self._alert(message)
             return message
-        for change in changes:
-            self._announce(change)
         items = loaded.items
         message = (
             f"checklist loaded: {len(items)} item(s) from {directory} "
@@ -607,18 +606,18 @@ class Supervisor(ChimeraObject):
                 return True
             item.active = True
             deactivated = self._deactivated.pop(name, None)
-        if deactivated is not None:
-            since, _ = deactivated
-            self._announce(
-                f"Item {name!r} activated again{_by(by)}; it was deactivated "
-                f"since {_since(since, self._now())}."
-            )
-        else:
-            # only a load sets an item inactive without _deactivated
-            self._announce(
-                f"Item {name!r} activated{_by(by)}; its file has 'active: false', "
-                "so a reload deactivates it again."
-            )
+            if deactivated is not None:
+                since, _ = deactivated
+                self._announce(
+                    f"Item {name!r} activated again{_by(by)}; it was deactivated "
+                    f"since {_since(since, self._now())}."
+                )
+            else:
+                # only a load sets an item inactive without _deactivated
+                self._announce(
+                    f"Item {name!r} activated{_by(by)}; its file has 'active: false', "
+                    "so a reload deactivates it again."
+                )
         return True
 
     def deactivate(self, name: str, by: str = "") -> bool:
@@ -630,10 +629,10 @@ class Supervisor(ChimeraObject):
                 return True
             item.active = False
             self._deactivated[name] = (self._now(), by)
-        self._announce(
-            f"Item {name!r} DEACTIVATED{_by(by)}: it does not run by itself "
-            "until it is activated or a reload gives it the setting of its file."
-        )
+            self._announce(
+                f"Item {name!r} DEACTIVATED{_by(by)}: it does not run by itself "
+                "until it is activated or a reload gives it the setting of its file."
+            )
         return True
 
     def start_checklist(self, by: str = "") -> bool:
@@ -642,12 +641,12 @@ class Supervisor(ChimeraObject):
             # the item that a stop did not end yet goes on
             self.engine.must_stop.clear()
             stopped, self._stopped = self._stopped, None
-        if stopped is not None:
-            since, _ = stopped
-            self._announce(
-                f"Checklist STARTED again{_by(by)}; it was stopped since "
-                f"{_since(since, self._now())}."
-            )
+            if stopped is not None:
+                since, _ = stopped
+                self._announce(
+                    f"Checklist STARTED again{_by(by)}; it was stopped since "
+                    f"{_since(since, self._now())}."
+                )
         self._trigger.set()
         return True
 
@@ -655,14 +654,12 @@ class Supervisor(ChimeraObject):
         with self._switch_lock:
             self._running = False
             self.engine.abort()
-            first = self._stopped is None
-            if first:
+            if self._stopped is None:
                 self._stopped = (self._now(), by)
-        if first:
-            self._announce(
-                f"Checklist STOPPED{_by(by)}: no item runs by itself, the "
-                "safety items included, until 'chimera-supervisor start'."
-            )
+                self._announce(
+                    f"Checklist STOPPED{_by(by)}: no item runs by itself, the "
+                    "safety items included, until 'chimera-supervisor start'."
+                )
         return True
 
     def wakeup(self) -> bool:

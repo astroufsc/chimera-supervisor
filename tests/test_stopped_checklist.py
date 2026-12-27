@@ -268,6 +268,21 @@ def test_a_start_during_a_stop_leaves_the_checklist_running(supervisor):
     assert "Checklist STARTED again by bo" in supervisor.notifier.messages[-1]
 
 
+def test_the_messages_keep_the_order_of_the_changes(supervisor, monkeypatch):
+    supervisor.stop_checklist("ana")
+    # a stop that comes while the start writes its message to the log
+    slow, threads = in_a_thread_during(
+        supervisor.log.warning, lambda: supervisor.stop_checklist("bo")
+    )
+    monkeypatch.setattr(supervisor.log, "warning", slow)
+
+    supervisor.start_checklist("bo")
+    threads[0].join(timeout=5)
+
+    assert supervisor._running is False
+    assert "Checklist STOPPED by bo" in supervisor.notifier.messages[-1]
+
+
 def test_the_cli_names_who_stopped_and_started(monkeypatch):
     calls = []
 
