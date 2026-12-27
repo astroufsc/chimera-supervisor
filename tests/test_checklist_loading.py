@@ -59,7 +59,8 @@ def test_an_impossible_date_is_a_config_error_with_the_file_name(tmp_path):
     path.write_text(
         "x:\n  description: 2026-02-30\n  responses:\n    - action: stop_all\n"
     )
-    with pytest.raises(ConfigError, match="dates.yaml: .*day is out of range"):
+    # the text of the ValueError differs between Python versions
+    with pytest.raises(ConfigError, match="dates.yaml: invalid YAML value"):
         checklist.load_file(path)
 
 
@@ -75,7 +76,7 @@ def test_validate_reports_an_impossible_date_as_a_failed_file(tmp_path, capsys):
 
     out = capsys.readouterr().out
     assert f"FAIL  {tmp_path / 'dates.yaml'}: " in out
-    assert "day is out of range" in out
+    assert "invalid YAML value" in out
     assert f"OK    {tmp_path / 'good.yaml'}: 1 item(s)" in out
 
 
