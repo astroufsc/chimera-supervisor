@@ -8,7 +8,9 @@ A load is all or nothing:
 
 - A file fails when it has any error. A file that repeats an item name of a
   file before it (in name order) fails too, and so does a file in which two
-  keys give the same item name (such as ``1:`` and ``"1":``).
+  keys give the same item name (such as ``1:`` and ``"1":``). A key that is
+  written twice in one mapping, an item name or a key inside an item, is an
+  error of its file.
 - On reload, when any file fails, the whole running checklist keeps running
   unchanged.
 - At start, when any file fails, the supervisor runs no automatic item until

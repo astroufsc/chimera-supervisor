@@ -48,7 +48,8 @@ New system: the Supervisor `__config__` gets `checklist_dir` (default
 Telegram `/reload` and the CLI), every `*.yaml` in that directory is parsed and
 validated. The files are the single source of truth; nothing about definitions
 is ever written anywhere else. A load is all or nothing. When any file fails
-(a parse error, or an item name that is repeated in one file or across files),
+(a parse error, a key written twice in one mapping, or an item name that is
+repeated in one file or across files),
 the supervisor broadcasts which files failed and why, and:
 
 - on reload, the whole running checklist keeps running unchanged;

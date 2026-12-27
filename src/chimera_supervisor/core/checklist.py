@@ -201,12 +201,32 @@ def parse_document(doc: object, source: str) -> list[ChecklistItem]:
     return items
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """A SafeLoader that rejects a key repeated in one mapping.  The plain
+    SafeLoader keeps the last of two equal keys, so the first definition of
+    an item written twice would be gone without an error."""
+
+    def construct_mapping(self, node, deep=False):
+        # the keys as written: the parent folds merged (``<<``) keys in
+        keys = [k for k, _ in node.value if k.tag != "tag:yaml.org,2002:merge"]
+        mapping = super().construct_mapping(node, deep)
+        seen = set()
+        for key_node in keys:
+            key = self.construct_object(key_node)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"duplicate key {key!r}", key_node.start_mark
+                )
+            seen.add(key)
+        return mapping
+
+
 def read_document(path: str | pathlib.Path) -> object:
     """Read a checklist file as a YAML document.  Every error of the read
     is a ConfigError with the file name."""
     path = pathlib.Path(path)
     try:
-        return yaml.safe_load(path.read_text())
+        return yaml.load(path.read_text(), Loader=_UniqueKeyLoader)
     except yaml.YAMLError as e:
         raise ConfigError(f"invalid YAML: {e}", source=str(path)) from e
     except (OSError, UnicodeDecodeError) as e:

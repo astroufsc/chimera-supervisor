@@ -91,6 +91,34 @@ def test_two_keys_with_one_name_are_an_error_of_their_file(tmp_path):
     assert "duplicate item '1'" in str(loaded.errors[str(tmp_path / "b.yaml")])
 
 
+def test_an_item_written_twice_is_an_error_of_its_file(tmp_path):
+    path = tmp_path / "weather.yaml"
+    path.write_text(GOOD.format(name="close_on_rain") * 2)
+    with pytest.raises(ConfigError, match="duplicate key 'close_on_rain'"):
+        checklist.load_file(path)
+
+
+def test_a_key_written_twice_inside_an_item_is_an_error_of_its_file(tmp_path):
+    path = tmp_path / "weather.yaml"
+    path.write_text(
+        "close_on_rain:\n  active: true\n  active: false\n"
+        "  responses:\n    - action: stop_all\n"
+    )
+    with pytest.raises(ConfigError, match="weather.yaml: .*duplicate key 'active'"):
+        checklist.load_file(path)
+
+
+def test_a_merged_key_may_be_written_again(tmp_path):
+    # a key that comes in through ``<<`` is a default that the mapping can set
+    path = tmp_path / "weather.yaml"
+    path.write_text(
+        "base: &base\n  active: false\n  responses:\n    - action: stop_all\n"
+        "close_on_rain:\n  <<: *base\n  active: true\n"
+    )
+    items = {item.name: item for item in checklist.load_file(path)}
+    assert items["close_on_rain"].active is True
+
+
 def test_load_directory_reports_each_file_that_failed(tmp_path):
     (tmp_path / "a.yaml").write_text(GOOD.format(name="a"))
     (tmp_path / "b.yaml").write_text(BAD_DURATION)
