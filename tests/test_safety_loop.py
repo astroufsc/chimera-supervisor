@@ -745,3 +745,35 @@ def test_a_run_by_name_works_while_the_checklist_is_stopped(observatory):
 
     assert "quick" in supervisor.notifier.messages
     assert "'quick_procedure' finished." in supervisor.notifier.messages
+
+
+#: ``1min`` is not a duration, so the file fails to load
+BAD_DURATION = """
+slow_script:
+  responses:
+    - action: run_script
+      path: /bin/true
+      timeout: 1min
+"""
+
+
+def test_a_start_with_a_failed_file_runs_no_item_on_either_loop(observatory, tmp_path):
+    (tmp_path / "weather.yaml").write_text(BAD_DURATION)
+    supervisor = observatory(CLOSE_ON_RAIN + SLOW_FANS, loops=False)
+    supervisor._load_checklist(at_start=True)
+    main = record_evaluated(supervisor.engine)
+    safety = record_evaluated(supervisor.safety_engine)
+    supervisor._trigger.set()
+
+    supervisor._main_cycle()
+    supervisor._safety_cycle()
+
+    assert (main, safety) == ([], [])
+
+    (tmp_path / "weather.yaml").unlink()
+    assert supervisor.reload_checklist().startswith("checklist loaded")
+    supervisor._trigger.set()
+    supervisor._main_cycle()
+    supervisor._safety_cycle()
+
+    assert (main, safety) == (["fans_on"], ["close_on_rain"])

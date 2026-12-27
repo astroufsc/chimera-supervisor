@@ -64,9 +64,9 @@ the supervisor broadcasts which files failed and why, and:
 Only a load where every file loads replaces the items (`Engine.load`), and
 only that load drops the stored state (`item_state`, `condition_state`) of
 items that are gone. A failed load keeps the stored status and `for:` timers
-of every item. A load holds the cycle lock from the read of the files until
-the engine has the new items, so two reloads at the same time load in turn
-and the files read last are the ones that run. Every parse error, a plain
+of every item. A load holds the locks of both loops from the read of the
+files until the engines have the new items, so two reloads at the same time
+load in turn and the files read last are the ones that run. Every parse error, a plain
 `ValueError` from a value parser or from YAML included, becomes a
 `ConfigError` with the file name. The Telegram bot starts last in
 `__start__`, so it never answers for a supervisor whose start failed.
@@ -405,7 +405,9 @@ that takes long never delays a safety item.
   close while a key is held after the item that locked the key, reads the
   slit closed, and sends and broadcasts nothing.
 - A reload waits for the cycle of each loop to end, and then gives both
-  engines the new items and new contexts.
+  engines the new items and new contexts. After a start with a failed
+  file, both engines take the items for manual runs only, so neither loop
+  runs an item until a reload loads every file.
 - Each loop logs when it starts and when it stops. An exception that
   escapes a cycle is logged, the first one of a series is broadcast, and
   the loop starts again after 10 s. `stop_checklist` pauses both loops.
