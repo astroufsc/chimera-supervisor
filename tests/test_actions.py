@@ -162,7 +162,7 @@ def test_unlock_with_remaining_keys_does_not_raise():
     ctx = make_context()
     ctx.flags.lock("dome", "dew")
     ctx.flags.lock("dome", "operator")
-    # partial release is not an ActionError (legacy tolerated it)
+    # a partial release is not an ActionError: the other keys still hold
     run({"action": "unlock", "instrument": "dome", "key": "dew"}, ctx)
     assert ctx.flags.get_flag("dome") == Flag.LOCK
 
@@ -342,7 +342,7 @@ def test_run_script_config_roundtrip():
         "background": True,
         "quiet": True,
     }
-    # defaults stay out of the config (legacy converter emits the bare form)
+    # defaults stay out of the config
     assert parse_action(
         {"action": "run_script", "path": "/x.sh"}, "test"
     ).to_config() == {

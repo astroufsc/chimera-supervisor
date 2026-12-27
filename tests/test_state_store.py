@@ -53,8 +53,8 @@ def test_unlock_needs_every_key_released(store):
     assert store.get_flag("dome") == Flag.LOCK
 
     assert store.unlock("dome", "operator") is True
-    # fully unlocked -> CLOSE (legacy behavior: unlocked instruments must be
-    # explicitly reopened)
+    # fully unlocked -> CLOSE: unlocked instruments must be explicitly
+    # reopened
     assert store.get_flag("dome") == Flag.CLOSE
     assert store.active_keys("dome") == []
 

@@ -86,7 +86,7 @@ programs:
 
 
 def test_unknown_action_keys_are_logged(scheduler_session, tmp_path, caplog):
-    # chimera-sched drops them silently: legacy's camelCase objectName is one
+    # chimera-sched drops unknown keys silently, such as a camelCase objectName
     from chimera.controllers.scheduler.model import Expose
 
     from chimera_supervisor.core.actions import _load_scheduler_programs

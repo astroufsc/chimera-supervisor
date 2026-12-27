@@ -24,7 +24,7 @@ from chimera_supervisor.core import checklist
 from chimera_supervisor.core.exceptions import ConfigError
 
 EXAMPLE = """\
-# chimera-supervisor checklist example (new format).
+# chimera-supervisor checklist example.
 # Conditions are ANDed; for OR write two items. Items without conditions are
 # manual procedures ("/run" or CLI run). See docs/configuration.rst.
 checklist:

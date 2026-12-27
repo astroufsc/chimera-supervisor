@@ -107,7 +107,7 @@ class Condition(abc.ABC):
 
     @abc.abstractmethod
     def to_config(self) -> dict:
-        """Inverse of ``parse_condition`` (used by the migration tool)."""
+        """Inverse of ``parse_condition``."""
 
     @abc.abstractmethod
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result: ...
@@ -191,7 +191,7 @@ class TimeCondition(Condition):
                 hour=int(match["h"]), minute=int(match["m"]), second=0, microsecond=0
             )
         if self.reference == "sunset_twilight_end":
-            # computed from the sunset instant, as the legacy TimeHandler did
+            # computed from the sunset instant
             sunset = naive_utc(site.sunset(now.date()))
             reference = naive_utc(site.sunset_twilight_end(sunset))
         else:
@@ -206,8 +206,8 @@ class TimeCondition(Condition):
         # during the night the coming sunrise is genuinely ahead of us, and
         # rolling one back would fire lock_dome_on_sunrise in the afternoon.
         # After sunrise an evening condition is false until 12 h before its
-        # event, as in legacy's TimeHandler: `after:` keeps the coming event,
-        # `before:` the rolled-back one, which has passed.
+        # event: `after:` keeps the coming event, `before:` the rolled-back
+        # one, which has passed.
         if (
             self.reference.startswith("sunset")
             and reference - now > datetime.timedelta(hours=12)
@@ -448,7 +448,7 @@ class WeatherThresholdCondition(Condition):
     ``for: <duration>`` the comparison must hold continuously for that long
     (tracked across restarts); after passing, the timer restarts.
 
-    Fail-safe rule when no station has fresh data (same as legacy behavior):
+    Fail-safe rule when no station has fresh data:
     a bare threshold passes (assume the weather is bad), a ``for:`` threshold
     fails (never e.g. reopen the dome based on stale data).
     """
