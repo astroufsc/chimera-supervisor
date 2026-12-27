@@ -24,6 +24,7 @@ from chimera.interfaces.telescope import TelescopeStatus
 
 from chimera_supervisor.core import checklist
 from chimera_supervisor.core.context import Context
+from chimera_supervisor.core.durations import format_duration
 from chimera_supervisor.core.engine import Engine, Observer
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
@@ -71,6 +72,17 @@ _PLURAL_FLAG_ROLES = ("weatherstations",)
 _VOLATILE_ROLES = ("scheduler", "robobs")
 
 
+def _by(who: str) -> str:
+    return f" by {who}" if who else ""
+
+
+def _since(when: datetime.datetime, now: datetime.datetime) -> str:
+    """``when`` as a UTC time and how long ago, to the minute."""
+    minutes = max(1, round((now - when).total_seconds() / 60))
+    ago = format_duration(datetime.timedelta(minutes=minutes))
+    return f"{when:%Y-%m-%d %H:%M} UTC ({ago} ago)"
+
+
 class Supervisor(ChimeraObject):
     __config__ = {
         "site": "/Site/0",
@@ -112,6 +124,18 @@ class Supervisor(ChimeraObject):
         # the cycle already holds it (same thread -> must be reentrant).
         self._cycle_lock = threading.RLock()
         self._worker: threading.Thread | None = None
+        # automation switched off by an operator: since when and by whom
+        # (stop_checklist for the whole checklist, deactivate per item).
+        # There is no time limit; /info shows how long it has been off.
+        self._stopped: tuple[datetime.datetime, str] | None = None
+        self._deactivated: dict[str, tuple[datetime.datetime, str]] = {}
+        # guards _running, _stopped, _deactivated and the `active` of each
+        # item, which the bus and Telegram threads change. Each change, and
+        # each read of more than one of them, holds it. It is held only for
+        # short work, never for a cycle, and it is taken after _cycle_lock,
+        # never before. A change is announced under it (a broadcast only
+        # queues), so the messages keep the order of the changes.
+        self._switch_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -240,6 +264,13 @@ class Supervisor(ChimeraObject):
             if not self._running or self._shutdown.is_set():
                 continue
             with self._cycle_lock:
+                # clear the stop of an earlier cycle first, then test again:
+                # run_cycle() does not clear must_stop, so a stop that comes
+                # after this test ends the cycle, and a stop that came while
+                # this thread waited for the lock runs no cycle
+                self.engine.must_stop.clear()
+                if not self._running or self._shutdown.is_set():
+                    continue
                 try:
                     self.engine.run_cycle()
                 except Exception:
@@ -412,7 +443,11 @@ class Supervisor(ChimeraObject):
                 errors = [str(e)]
             if not errors:
                 self.engine.ctx = self._build_context()
-                self.engine.load(loaded.items)
+                with self._switch_lock:
+                    before = {item.name: item.active for item in self.engine.items}
+                    self.engine.load(loaded.items)
+                    for change in self._reloaded(before):
+                        self._announce(change)
             elif at_start:
                 self.engine.load_manual(loaded.items)
             manual_only = self.engine.manual_only
@@ -446,6 +481,33 @@ class Supervisor(ChimeraObject):
         self.log.info(message)
         return message
 
+    def _reloaded(self, before: dict[str, bool]) -> list[str]:
+        """A message for each item whose ``active`` a reload changed,
+        against ``before`` (item name -> ``active`` before the reload).  The
+        new items take ``active`` from their files, so no item stays
+        deactivated by an operator.  The caller holds _switch_lock."""
+        now = self._now()
+        messages = []
+        for item in self.engine.items:
+            if before.get(item.name, item.active) == item.active:
+                continue
+            if not item.active:
+                messages.append(
+                    f"Checklist reloaded: item {item.name!r} is DEACTIVATED, as "
+                    "in its file: it does not run by itself until it is activated."
+                )
+                continue
+            message = (
+                f"Checklist reloaded: item {item.name!r} is active again, as in "
+                "its file"
+            )
+            if item.name in self._deactivated:
+                since, by = self._deactivated[item.name]
+                message += f"; it was deactivated{_by(by)} since {_since(since, now)}"
+            messages.append(message + ".")
+        self._deactivated.clear()
+        return messages
+
     #: how long an operator command waits for the current checklist cycle
     #: before answering "busy" (a cycle can legitimately take proxy_timeout)
     _OPERATOR_LOCK_WAIT = 30.0
@@ -465,7 +527,7 @@ class Supervisor(ChimeraObject):
             self._alert(f"running {name!r}: {self._MANUAL_ONLY}")
         return self._run_item(name)
 
-    def _run_item(self, name: str) -> bool:
+    def _run_item(self, name: str, hook: bool = False) -> bool:
         """Run an item's responses immediately (skips its conditions).
 
         Serialised against the checklist cycle: this is reachable from the
@@ -477,18 +539,42 @@ class Supervisor(ChimeraObject):
 
         The wait is BOUNDED: an operator command that cannot get in says so
         instead of hanging the bot behind a slow cycle.
+
+        A hook (``hook``) runs by itself, like an automatic item: it is
+        skipped while the checklist is stopped or the item is inactive, and a
+        stop ends it.  The test runs under _cycle_lock, so a stop that comes
+        while the hook waits for a cycle also skips it.
         """
         if not self._cycle_lock.acquire(timeout=self._OPERATOR_LOCK_WAIT):
-            self.log.warning(
-                "run_action(%r): checklist cycle still busy after %.0f s; refusing",
-                name,
-                self._OPERATOR_LOCK_WAIT,
-            )
+            if hook:
+                message = "hook %r skipped: checklist cycle still busy after %.0f s"
+            else:
+                message = (
+                    "run_action(%r): checklist cycle still busy after %.0f s; refusing"
+                )
+            self.log.warning(message, name, self._OPERATOR_LOCK_WAIT)
             return False
         try:
-            return self.engine.run_action(name)
+            if hook and self._hook_skipped(name):
+                return False
+            return self.engine.run_action(name, stoppable=hook)
         finally:
             self._cycle_lock.release()
+
+    def _hook_skipped(self, name: str) -> bool:
+        """Log and return True when the hook ``name`` must not run now.
+        The caller holds _cycle_lock."""
+        with self._switch_lock:
+            item = self.engine.item(name)
+            running = self._running
+            inactive = item is not None and not item.active
+        if not running:
+            self.log.warning("hook %r skipped: the checklist is stopped", name)
+            return True
+        if inactive:
+            self.log.warning("hook %r skipped: the item is inactive", name)
+            return True
+        return False
 
     def items(self) -> list[str]:
         return [item.name for item in self.engine.items]
@@ -499,27 +585,81 @@ class Supervisor(ChimeraObject):
     def menu_items(self) -> list[str]:
         return self.engine.menu_items()
 
-    def activate(self, name: str) -> bool:
-        item = self.engine.item(name)
-        if item is None:
-            return False
-        item.active = True
+    @staticmethod
+    def _now() -> datetime.datetime:
+        return datetime.datetime.now(datetime.UTC)
+
+    def _announce(self, message: str) -> None:
+        """Log and broadcast a change that switches automation off or on."""
+        self.log.warning(message)
+        try:
+            self.notifier.broadcast(message)
+        except Exception:
+            self.log.exception("could not broadcast: %s", message)
+
+    def activate(self, name: str, by: str = "") -> bool:
+        with self._switch_lock:
+            item = self.engine.item(name)
+            if item is None:
+                return False
+            if item.active:
+                return True
+            item.active = True
+            deactivated = self._deactivated.pop(name, None)
+            if deactivated is not None:
+                since, _ = deactivated
+                self._announce(
+                    f"Item {name!r} activated again{_by(by)}; it was deactivated "
+                    f"since {_since(since, self._now())}."
+                )
+            else:
+                # only a load sets an item inactive without _deactivated
+                self._announce(
+                    f"Item {name!r} activated{_by(by)}; its file has 'active: false', "
+                    "so a reload deactivates it again."
+                )
         return True
 
-    def deactivate(self, name: str) -> bool:
-        item = self.engine.item(name)
-        if item is None:
-            return False
-        item.active = False
+    def deactivate(self, name: str, by: str = "") -> bool:
+        with self._switch_lock:
+            item = self.engine.item(name)
+            if item is None:
+                return False
+            if not item.active:
+                return True
+            item.active = False
+            self._deactivated[name] = (self._now(), by)
+            self._announce(
+                f"Item {name!r} DEACTIVATED{_by(by)}: it does not run by itself "
+                "until it is activated or a reload gives it the setting of its file."
+            )
         return True
 
-    def start_checklist(self) -> bool:
-        self._running = True
+    def start_checklist(self, by: str = "") -> bool:
+        with self._switch_lock:
+            self._running = True
+            # the item that a stop did not end yet goes on
+            self.engine.must_stop.clear()
+            stopped, self._stopped = self._stopped, None
+            if stopped is not None:
+                since, _ = stopped
+                self._announce(
+                    f"Checklist STARTED again{_by(by)}; it was stopped since "
+                    f"{_since(since, self._now())}."
+                )
+        self._trigger.set()
         return True
 
-    def stop_checklist(self) -> bool:
-        self._running = False
-        self.engine.abort()
+    def stop_checklist(self, by: str = "") -> bool:
+        with self._switch_lock:
+            self._running = False
+            self.engine.abort()
+            if self._stopped is None:
+                self._stopped = (self._now(), by)
+                self._announce(
+                    f"Checklist STOPPED{_by(by)}: no item runs by itself, the "
+                    "safety items included, until 'chimera-supervisor start'."
+                )
         return True
 
     def wakeup(self) -> bool:
@@ -540,9 +680,33 @@ class Supervisor(ChimeraObject):
         return self.store.unlock(instrument, key)
 
     def status_summary(self) -> str:
-        lines = []
-        if self.engine.manual_only:
-            lines.append(f"Checklist: {self._MANUAL_ONLY}")
+        now = self._now()
+        with self._switch_lock:
+            items = self.engine.items
+            manual_only = self.engine.manual_only
+            # the automatic items that run by themselves: an inactive item
+            # is a manual one (ChecklistItem.manual)
+            automatic = sum(1 for i in items if i.active and i.automatic)
+            stopped = self._stopped
+            deactivated = sorted(self._deactivated.items())
+        if manual_only:
+            loaded = self._MANUAL_ONLY
+        elif not items:
+            loaded = "EMPTY, no item is loaded"
+        elif automatic == 1:
+            loaded = "1 automatic item"
+        else:
+            loaded = f"{automatic or 'no'} automatic items"
+        if stopped is not None:
+            since, by = stopped
+            state = f"STOPPED{_by(by)} since {_since(since, now)}, {loaded}"
+        elif manual_only or not items:
+            state = loaded
+        else:
+            state = f"running, {loaded}"
+        lines = [f"Checklist: {state}"]
+        for name, (since, by) in deactivated:
+            lines.append(f"- {name}: DEACTIVATED{_by(by)} since {_since(since, now)}")
         lines.append("Instrument flags:")
         for instrument in self.store.instruments():
             flag = self.store.get_flag(instrument)
@@ -600,7 +764,11 @@ class Supervisor(ChimeraObject):
         on the bus dispatch pool; running responses (which issue further bus
         requests) inline there can exhaust the pool and deadlock the bus."""
         threading.Thread(
-            target=self._run_item, args=(name,), name=f"hook-{name}", daemon=True
+            target=self._run_item,
+            args=(name,),
+            kwargs={"hook": True},
+            name=f"hook-{name}",
+            daemon=True,
         ).start()
 
     def _watch_tracking_stopped(self, status):

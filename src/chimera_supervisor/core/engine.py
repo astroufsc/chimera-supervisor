@@ -70,9 +70,11 @@ class Engine:
 
     def load(self, items: list[ChecklistItem]) -> None:
         """Run these items, and drop the stored state of every other item."""
-        self._set_items(items)
+        names = self._names(items)
+        # write first: when the write raises, the old items stay loaded
+        self.store.prune_items(names)
+        self.items = list(items)
         self.manual_only = False
-        self.store.prune_items([item.name for item in self.items])
         self.log.info(
             "checklist loaded: %d item(s) (%d automatic)",
             len(self.items),
@@ -87,18 +89,21 @@ class Engine:
         status and the timers of every item, also of the items that are not
         here, so that :meth:`load` finds them when it brings those items back.
         """
-        self._set_items(items)
+        self._names(items)
+        self.items = list(items)
         self.manual_only = True
         self.log.warning(
             "checklist loaded for manual runs only: %d item(s)", len(self.items)
         )
 
-    def _set_items(self, items: list[ChecklistItem]) -> None:
+    @staticmethod
+    def _names(items: list[ChecklistItem]) -> list[str]:
+        """The names of ``items``: ValueError when two have one name."""
         names = [item.name for item in items]
         duplicates = {name for name in names if names.count(name) > 1}
         if duplicates:
             raise ValueError(f"duplicate checklist item names: {sorted(duplicates)}")
-        self.items = list(items)
+        return names
 
     def item(self, name: str) -> ChecklistItem | None:
         for item in self.items:
@@ -120,8 +125,11 @@ class Engine:
 
     def run_cycle(self) -> None:
         """Evaluate every active automatic item once (none after
-        :meth:`load_manual`)."""
-        self.must_stop.clear()
+        :meth:`load_manual`).
+
+        A set ``must_stop`` ends the cycle.  This method does not clear it:
+        the caller clears it before it decides to run a cycle, so a stop that
+        comes after that decision is kept."""
         if self.manual_only:
             return
         for item in self.items:
@@ -129,9 +137,16 @@ class Engine:
                 raise CheckAbortedError("checklist cycle aborted")
             if not item.active or not item.automatic:
                 continue
+            since = [
+                self.store.get_since(item.name, index)
+                for index in range(len(item.conditions))
+            ]
             try:
                 self.evaluate_item(item)
             except CheckAbortedError:
+                # the item did not end: put its `for:` timers back
+                for index, value in enumerate(since):
+                    self.store.set_since(item.name, index, value)
                 raise
             except Exception:
                 self.log.exception("error evaluating item %r", item.name)
@@ -197,15 +212,23 @@ class Engine:
                 "; ".join(messages),
                 len(item.responses),
             )
-            self.run_responses(item)
+            self.run_responses(item, stoppable=True)
         self.store.update_item(item.name, status, changed=should_run, now=now)
         return status
 
-    def run_responses(self, item: ChecklistItem) -> bool:
+    def run_responses(self, item: ChecklistItem, stoppable: bool = False) -> bool:
         """Run an item's responses, honoring its ``on_error`` policy.
-        Returns True when every response succeeded."""
+        Returns True when every response succeeded.
+
+        ``stoppable`` is for the automatic path: ``must_stop`` is read before
+        each response, and when it is set the item ends with
+        CheckAbortedError, so a stop ends the item that runs.  A manual run
+        does not read it: ``must_stop`` stays set while the checklist is
+        stopped, and a manual run must still work then."""
         all_ok = True
         for response in item.responses:
+            if stoppable and self.must_stop.is_set():
+                raise CheckAbortedError(f"aborted while running {item.name!r}")
             self._notify(self.observer.response_begin, item, response)
             ok = True
             try:
@@ -228,15 +251,16 @@ class Engine:
                     break
         return all_ok
 
-    def run_action(self, name: str) -> bool:
-        """Manually trigger an item's responses, skipping its conditions."""
+    def run_action(self, name: str, stoppable: bool = False) -> bool:
+        """Manually trigger an item's responses, skipping its conditions.
+        ``stoppable`` is as in :meth:`run_responses`."""
         item = self.item(name)
         if item is None:
             self.log.warning("run_action: no item named %r", name)
             return False
         self.log.info("manually running responses of %r", name)
         try:
-            return self.run_responses(item)
+            return self.run_responses(item, stoppable)
         except Exception:
             self.log.exception("manual run of %r failed", name)
             return False

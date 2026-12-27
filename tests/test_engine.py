@@ -3,10 +3,12 @@
 
 import datetime
 
+import pytest
 import yaml
 
 from chimera_supervisor.core import checklist
 from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.exceptions import CheckAbortedError
 
 from .fakes import make_context
 
@@ -301,3 +303,90 @@ def test_for_timer_does_not_accumulate_behind_a_failing_condition():
     advance(ctx, minutes=2)
     engine.run_cycle()
     assert dome.calls == ["close_slit"]
+
+
+def test_a_stop_that_ends_an_item_keeps_its_for_timer():
+    engine, ctx = make_engine(GATED_FOR)
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    ctx.weather_stations[0].values["sky_transparency"] = 33.0
+    engine.run_cycle()  # starts the timer
+    advance(ctx, minutes=31)
+
+    # a stop that comes after the conditions passed, before the response
+    engine.observer.item_status_changed = lambda item, status: engine.abort()
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    engine.observer.item_status_changed = None
+    engine.must_stop.clear()  # the checklist is started
+
+    advance(ctx, minutes=1)
+    engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+
+
+OPEN_UP = """
+open_up:
+  conditions:
+    - condition: time
+      after: sunset
+  responses:
+    - action: notify
+      message: first
+    - action: notify
+      message: second
+"""
+
+
+def test_a_stop_during_a_response_ends_the_item():
+    engine, ctx = make_engine(OPEN_UP)
+    broadcast = ctx.notifier.broadcast
+
+    def stop_during(message):
+        broadcast(message)
+        engine.abort()  # the checklist is stopped while this response runs
+
+    ctx.notifier.broadcast = stop_during
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    assert ctx.notifier.messages == ["first"]
+    # the item did not finish, so the next cycle runs it again from the start
+    assert ctx.flags.item_status("open_up") is None
+
+    ctx.notifier.broadcast = broadcast
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()  # run_cycle() keeps the stop
+    engine.must_stop.clear()  # the worker clears it before the next cycle
+    engine.run_cycle()
+    assert ctx.notifier.messages == ["first", "first", "second"]
+
+
+def test_a_yes_that_comes_after_a_stop_runs_no_response():
+    document = """
+open_up:
+  conditions:
+    - condition: ask_operator
+      question: open the dome?
+  responses:
+    - action: notify
+      message: opening
+"""
+    engine, ctx = make_engine(document)
+
+    def yes_after_a_stop(question, timeout):
+        engine.abort()  # the checklist is stopped while the question is open
+        return "yes"
+
+    ctx.notifier.ask = yes_after_a_stop
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    assert "opening" not in ctx.notifier.messages
+
+
+def test_a_manual_run_ignores_a_stop():
+    # must_stop stays set while the checklist is stopped, and /run must work
+    engine, ctx = make_engine(OPEN_UP)
+    engine.abort()
+
+    assert engine.run_action("open_up") is True
+    assert ctx.notifier.messages == ["first", "second"]
