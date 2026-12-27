@@ -14,6 +14,7 @@ import datetime
 import logging
 import os
 import signal
+import subprocess
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -54,6 +55,19 @@ class Notifier(Protocol):
         ...
 
 
+def kill_session(sid: int) -> None:
+    """Kill the process group ``sid``, then the processes of its session that
+    left the group."""
+    with contextlib.suppress(OSError):
+        os.killpg(sid, signal.SIGKILL)
+    with contextlib.suppress(OSError):  # without ps, only the group is killed
+        pids = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True)
+        for pid in map(int, pids.stdout.split()):
+            with contextlib.suppress(OSError):
+                if os.getsid(pid) == sid:
+                    os.kill(pid, signal.SIGKILL)
+
+
 class ScriptGroups:
     """The process groups of the ``run_script`` runs that have not ended, so
     that the supervisor can kill them when it stops."""
@@ -61,22 +75,25 @@ class ScriptGroups:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._groups: set[int] = set()
+        self.stopped = False  # kill() ran: the supervisor stops
 
     def add(self, pgid: int) -> None:
         with self._lock:
             self._groups.add(pgid)
+        if self.stopped:
+            kill_session(pgid)
 
     def discard(self, pgid: int) -> None:
         with self._lock:
             self._groups.discard(pgid)
 
     def kill(self) -> None:
-        """Kill every process group of a run that has not ended."""
+        """Kill every run that has not ended, and each run added later."""
+        self.stopped = True
         with self._lock:
             groups = list(self._groups)
         for pgid in groups:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pgid, signal.SIGKILL)
+            kill_session(pgid)
 
 
 @dataclass

@@ -22,17 +22,17 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import IO, Any, ClassVar
 
-from chimera_supervisor.core.context import Context
+from chimera_supervisor.core.context import Context, kill_session
 from chimera_supervisor.core.durations import format_duration, parse_duration
 from chimera_supervisor.core.exceptions import (
     ActionError,
+    CheckAbortedError,
     ConfigError,
     StatusUpdateError,
 )
@@ -806,8 +806,9 @@ def _prune_outputs(directory: str, before: datetime.datetime, max_bytes: int) ->
 
 
 def _create_output(path: str) -> IO[bytes]:
-    """Create the file for the output of one run (it must not exist yet)."""
-    return open(path, "xb")
+    """Create the file for the output of one run (it must not exist yet).
+    Only the owner can read it, because a script can print a secret."""
+    return open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
 
 
 class _OutputCopy(threading.Thread):
@@ -943,7 +944,7 @@ class RunScriptAction(Action):
     _MAX_OUTPUT_FILE: ClassVar[int] = 10 * 1024 * 1024
     #: the largest size of the output directory; the oldest files go first
     _MAX_OUTPUT_DIR: ClassVar[int] = 200 * 1024 * 1024
-    #: after a kill, how long to wait for a process outside the group that
+    #: after a kill, how long to wait for a process outside the session that
     #: still holds the output pipe
     _AFTER_KILL: ClassVar[float] = 1.0
 
@@ -1030,7 +1031,7 @@ class RunScriptAction(Action):
         name = os.path.basename(words[0]) if words else "script"
         name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:40]
         try:
-            os.makedirs(directory, exist_ok=True)
+            os.makedirs(directory, mode=0o700, exist_ok=True)
             _prune_outputs(
                 directory,
                 now - self._KEEP_OUTPUT,
@@ -1055,9 +1056,9 @@ class RunScriptAction(Action):
         The run ends when the pipe is closed and the shell has exited, so a
         child that the script leaves in the background with the output open
         is part of the run.  The timeout covers the whole run: when it
-        expires, the process group is killed.  ``ctx.scripts`` holds the
+        expires, its whole session is killed.  ``ctx.scripts`` holds the
         group while the run lasts, so the supervisor can kill it when it
-        stops.
+        stops; the run then raises ``CheckAbortedError``.
 
         Returns the exit status (None when the timeout killed it), the end of
         the output, and the path of the file with the whole output (None when
@@ -1090,15 +1091,17 @@ class RunScriptAction(Action):
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     status = proc.wait(max(0.0, deadline - time.monotonic()))
             if status is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    proc.kill()
+                kill_session(proc.pid)
                 proc.wait()  # reap the child
                 copy.join(self._AFTER_KILL)
         finally:
             ctx.scripts.discard(proc.pid)
-        return status, copy.tail(), copy.path
+        if ctx.scripts.stopped:
+            raise CheckAbortedError(f"the supervisor stopped during {self.path}")
+        output = copy.tail()
+        if copy.is_alive():
+            output += "\n[run_script: a process outside the session holds the output]"
+        return status, output, copy.path
 
     @staticmethod
     def _tail(text: str, limit: int) -> str:

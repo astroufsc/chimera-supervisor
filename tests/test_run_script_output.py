@@ -9,14 +9,18 @@ import errno
 import logging
 import os
 import shutil
+import signal
+import sys
 import tempfile
+import threading
 import time
 
 import pytest
 
-from chimera_supervisor.core import actions
+from chimera_supervisor.core import actions, checklist
 from chimera_supervisor.core.actions import RunScriptAction, parse_action
-from chimera_supervisor.core.exceptions import ActionError
+from chimera_supervisor.core.engine import Engine
+from chimera_supervisor.core.exceptions import ActionError, CheckAbortedError
 
 from .fakes import make_context
 
@@ -384,3 +388,88 @@ def test_the_supervisor_kills_its_scripts_when_it_stops(tmp_path):
     alive.unlink(missing_ok=True)
     time.sleep(0.3)
     assert not alive.exists()
+
+
+def test_a_stop_during_a_script_leaves_the_item_unfinished():
+    ctx = make_context()
+    engine = Engine(ctx=ctx, store=ctx.flags)
+    responses = [
+        {"action": "run_script", "path": "sleep 30", "quiet": True},
+        {"action": "robobs", "do": "start"},
+    ]
+    engine.load(checklist.parse_document({"item": {"responses": responses}}, "test"))
+    threading.Timer(0.3, ctx.scripts.kill).start()
+
+    with pytest.raises(CheckAbortedError):
+        engine.evaluate_item(engine.items[0])
+
+    assert ctx.robobs[0].calls == []
+    assert ctx.flags.item_status("item") is None
+
+
+def test_a_script_that_starts_after_the_stop_is_killed(tmp_path):
+    ctx = make_context()
+    ctx.scripts.kill()
+    done = tmp_path / "done"
+
+    with pytest.raises(CheckAbortedError):
+        run({"action": "run_script", "path": f"sleep 0.3; touch {done}"}, ctx)
+
+    time.sleep(0.5)
+    assert not done.exists()
+
+
+def python_child(tmp_path, body):
+    """A command that leaves a Python child in the background with the output
+    open."""
+    child = tmp_path / "child.py"
+    child.write_text(f"import os, pathlib, time\n{body}\n")
+    return f"{sys.executable} {child} & wait"
+
+
+def test_the_timeout_kills_a_child_that_left_the_process_group(tmp_path):
+    alive = tmp_path / "alive"
+    path = python_child(
+        tmp_path,
+        "os.setpgid(0, 0)\n"
+        "for _ in range(100):\n"
+        f"    pathlib.Path({str(alive)!r}).touch()\n"
+        "    time.sleep(0.05)",
+    )
+
+    with pytest.raises(ActionError, match="timed out"):
+        run({"action": "run_script", "path": path, "timeout": 1}, make_context())
+
+    alive.unlink(missing_ok=True)
+    time.sleep(0.3)
+    assert not alive.exists()
+
+
+def test_the_message_names_a_child_that_left_the_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(RunScriptAction, "_AFTER_KILL", 0.2)
+    pid = tmp_path / "pid"
+    path = python_child(
+        tmp_path,
+        "os.setsid()\n"
+        f"pathlib.Path({str(pid)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(30)",
+    )
+    ctx = make_context()
+
+    try:
+        with pytest.raises(ActionError, match="timed out"):
+            run({"action": "run_script", "path": path, "timeout": 1}, ctx)
+    finally:
+        os.kill(int(pid.read_text()), signal.SIGKILL)
+
+    assert ctx.notifier.messages[-1].endswith("outside the session holds the output]")
+
+
+def test_only_the_owner_can_read_the_outputs(tmp_path):
+    out = tmp_path / "out"
+    ctx = make_context(script_output_dir=str(out))
+
+    run({"action": "run_script", "path": "echo hi", "quiet": True}, ctx)
+
+    assert out.stat().st_mode & 0o777 == 0o700
+    assert outputs(out)[0].stat().st_mode & 0o777 == 0o600

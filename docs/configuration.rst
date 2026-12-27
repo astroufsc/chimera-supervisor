@@ -265,7 +265,8 @@ that the script starts in the background with the output still open, such as
 ``rsync ... &``, is part of the run: the run waits for it, and at the timeout
 it is killed with the script. A child whose output goes elsewhere, such as
 ``rsync ... > sync.log 2>&1 &``, is not waited for. When the supervisor stops,
-it kills the scripts that still run.
+it kills the scripts that still run, skips the rest of the item's responses,
+and does not store the item as run.
 
 The message and ``supervisor.log`` keep only the end of the output. The
 script writes its stdout and stderr together to a pipe. The supervisor copies
@@ -273,7 +274,8 @@ the pipe to a file of its own for each run in
 ``~/.chimera/supervisor_script_output/``, named by the UTC start time and the
 script, for example ``20260801T221500Z-plan.sh.log``, also when the timeout
 killed the script. The message and the log line name that file. A run with no
-output leaves no file. Two limits keep the directory small:
+output leaves no file. Only the owner of the files can read them. Two limits
+keep the directory small:
 
 * One file holds at most 10 MB (``RunScriptAction._MAX_OUTPUT_FILE``). Past
   that, a line in the file says that the output was cut. The supervisor keeps
