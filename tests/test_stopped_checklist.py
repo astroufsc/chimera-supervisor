@@ -40,6 +40,8 @@ on_scheduler_error:
   responses:
     - action: notify
       message: scheduler hook ran
+    - action: notify
+      message: scheduler hook ended
 """
 
 T0 = datetime.datetime(2026, 7, 6, 3, 0, tzinfo=datetime.UTC)
@@ -336,6 +338,29 @@ def test_a_stop_while_the_hook_waits_for_a_cycle_skips_it(supervisor):
     join_hook()
 
     assert not hook_ran(supervisor)
+
+
+def run_hook_with(supervisor, during):
+    """Run the hook with ``during`` called in its first response, and
+    return the messages of its responses."""
+    notifier = supervisor.engine.ctx.notifier
+    broadcast = notifier.broadcast
+
+    def first_response(message):
+        notifier.broadcast = broadcast
+        broadcast(message)
+        during()
+
+    notifier.broadcast = first_response
+    scheduler_error(supervisor)
+    join_hook()
+    return notifier.messages
+
+
+def test_a_stop_ends_an_event_hook_that_runs(supervisor):
+    messages = run_hook_with(supervisor, lambda: supervisor.stop_checklist("ana"))
+
+    assert messages == ["scheduler hook ran"]
 
 
 class WatchedLock:

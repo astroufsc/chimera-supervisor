@@ -286,4 +286,4 @@ matching chimera event arrives:
 A hook runs by itself, like an automatic item: it is skipped, and the skip
 is logged, while the checklist is stopped (``chimera-supervisor stop``) or
 while the item is inactive (``active: false``, or deactivated by an
-operator).
+operator). A stop also ends a hook that runs, before its next response.

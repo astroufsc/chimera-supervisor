@@ -542,9 +542,9 @@ class Supervisor(ChimeraObject):
         instead of hanging the bot behind a slow cycle.
 
         A hook (``hook``) runs by itself, like an automatic item: it is
-        skipped while the checklist is stopped or the item is inactive.  The
-        test runs under _cycle_lock, so a stop that comes while the hook
-        waits for a cycle also skips it.
+        skipped while the checklist is stopped or the item is inactive, and a
+        stop ends it.  The test runs under _cycle_lock, so a stop that comes
+        while the hook waits for a cycle also skips it.
         """
         if not self._cycle_lock.acquire(timeout=self._OPERATOR_LOCK_WAIT):
             if hook:
@@ -558,7 +558,7 @@ class Supervisor(ChimeraObject):
         try:
             if hook and self._hook_skipped(name):
                 return False
-            return self.engine.run_action(name)
+            return self.engine.run_action(name, stoppable=hook)
         finally:
             self._cycle_lock.release()
 

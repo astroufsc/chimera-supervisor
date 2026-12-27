@@ -244,15 +244,16 @@ class Engine:
                     break
         return all_ok
 
-    def run_action(self, name: str) -> bool:
-        """Manually trigger an item's responses, skipping its conditions."""
+    def run_action(self, name: str, stoppable: bool = False) -> bool:
+        """Manually trigger an item's responses, skipping its conditions.
+        ``stoppable`` is as in :meth:`run_responses`."""
         item = self.item(name)
         if item is None:
             self.log.warning("run_action: no item named %r", name)
             return False
         self.log.info("manually running responses of %r", name)
         try:
-            return self.run_responses(item)
+            return self.run_responses(item, stoppable)
         except Exception:
             self.log.exception("manual run of %r failed", name)
             return False
