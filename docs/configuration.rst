@@ -313,5 +313,5 @@ matching chimera event arrives:
 * ``on_scheduler_error`` — the scheduler finished a program with an ERROR
   status.
 * ``on_object_too_low`` — telescope tracking stopped with
-  ``OBJECT_TOO_LOW`` (the 1.x behavior of force-restarting robobs is gone;
-  define this item to choose the reaction).
+  ``OBJECT_TOO_LOW``. The supervisor only broadcasts the stop: define this
+  item to choose the reaction.

@@ -6,10 +6,8 @@ a configurable checklist of **conditions → responses** that opens and closes
 the observatory, enforces weather and safety locks, and talks to the
 operators through Telegram.
 
-This is version 2.0, a full refactor targeting chimera 0.2 / Python 3.13.
-It was rewritten from the Python-2 original; the checklist configuration
-format changed from numeric ``mode`` codes to a human-readable one (see
-*Migrating* below).
+This is version 2.0, a full refactor targeting chimera 0.2 / Python 3.13,
+with a human-readable checklist format (see *Upgrading from 1.x* below).
 
 The robotic-observation subsystem (RobObs) that used to live in this package
 was extracted to its own repository, chimera-robobs_. The supervisor can
@@ -104,23 +102,17 @@ Online::
     chimera-supervisor lock <instrument> <key> | unlock <instrument> <key>
     chimera-supervisor start | stop
 
-Migrating from 1.x
+Upgrading from 1.x
 ------------------
 
-1. Rewrite your checklist files in the new format: every numeric mode
-   becomes words. ``docs/DESIGN.md`` has a table of each 1.x check and
-   response and its new form, and ``docs/examples/t80s/`` has a complete
-   real-world example, the T80-South production set, converted and curated.
-   The supervisor reads only the new format; ``chimera-supervisor validate``
-   checks the result.
-2. Update the controller config keys: ``telegram-token`` →
-   ``telegram_token``, ``telegram-broascast-ids`` →
-   ``telegram_broadcast_ids`` (typo fixed), ``telegram-listen-ids`` →
-   ``telegram_listen_ids``, ``max_mins`` → ``max_weather_age``; add
-   ``checklist_dir``.
-3. The old ``manager_checklist.db`` / ``manager_status.db`` are not used
-   anymore; runtime state lives in ``supervisor_state.db`` (instrument
-   flags, lock keys, item status). Flags start over as ``unset``.
+1. The supervisor reads only the 2.0 checklist format. Convert the 1.x
+   checklists to it before you install this version, and check the result
+   with ``chimera-supervisor validate <dir>``.
+2. Write the controller keys in ``chimera.config`` with their 2.0 names.
+   ``docs/DESIGN.md`` lists every key.
+3. Runtime state lives in ``supervisor_state.db`` (instrument flags, lock
+   keys, item status). The supervisor reads no 1.x database, so the flags
+   start as ``unset``.
 
 Development
 -----------
