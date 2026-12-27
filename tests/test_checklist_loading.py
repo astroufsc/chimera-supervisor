@@ -18,12 +18,12 @@ from .fakes import FakeSite
 
 GOOD = "{name}:\n  responses:\n    - action: stop_all\n"
 
-#: an automatic item: true for the whole afternoon of the fake site
-AFTER_SUNRISE = """
+#: an automatic item: true while the sun is up at the fake site
+SUN_UP = """
 {name}:
   conditions:
-    - condition: time
-      after: sunrise
+    - condition: sun
+      above: 0
   responses:
     - action: notify
       message: {name} ran
@@ -198,6 +198,14 @@ def wait_for(predicate, seconds=5.0):
     return predicate()
 
 
+def first_tick(supervisor):
+    """What the first control() tick does for the conditions: read the site,
+    and give the engines contexts with its sun and its clock."""
+    assert supervisor._read_site()
+    with supervisor._cycle_lock, supervisor._safety_lock:
+        supervisor._set_contexts()
+
+
 def store_status(supervisor, name, status):
     """Give an item a stored status, as an earlier cycle would."""
     supervisor.store.update_item(
@@ -208,11 +216,12 @@ def store_status(supervisor, name, status):
 def test_a_start_with_a_failed_file_runs_no_automatic_item(supervisor, tmp_path):
     directory = tmp_path / "checklist"
     (directory / "open_close.yaml").write_text(
-        AFTER_SUNRISE.format(name="open_dome") + MANUAL.format(name="park")
+        SUN_UP.format(name="open_dome") + MANUAL.format(name="park")
     )
     (directory / "weather.yaml").write_text(BAD_DURATION)
 
     supervisor.__start__()
+    first_tick(supervisor)
 
     [failure] = supervisor.recorder.messages
     assert failure.startswith(
@@ -298,10 +307,11 @@ def test_an_item_never_leaves_with_a_failed_file(supervisor, tmp_path):
 
 def test_a_failed_start_keeps_the_stored_status(make_supervisor, tmp_path):
     directory = tmp_path / "checklist"
-    (directory / "close.yaml").write_text(AFTER_SUNRISE.format(name="close_at_sunrise"))
+    (directory / "close.yaml").write_text(SUN_UP.format(name="close_at_sunrise"))
     (directory / "other.yaml").write_text(GOOD.format(name="other"))
     first = make_supervisor()
     first.__start__()
+    first_tick(first)
     store_status(first, "close_at_sunrise", False)
     first.engine.run_cycle()
     assert first.recorder.messages == ["close_at_sunrise ran"]
@@ -309,13 +319,14 @@ def test_a_failed_start_keeps_the_stored_status(make_supervisor, tmp_path):
 
     # restart with an error in the file of the item that ran
     (directory / "close.yaml").write_text(
-        AFTER_SUNRISE.format(name="close_at_sunrise") + BAD_DURATION
+        SUN_UP.format(name="close_at_sunrise") + BAD_DURATION
     )
     second = make_supervisor()
     second.__start__()
+    first_tick(second)
     assert second.store.item_status("close_at_sunrise") is True
 
-    (directory / "close.yaml").write_text(AFTER_SUNRISE.format(name="close_at_sunrise"))
+    (directory / "close.yaml").write_text(SUN_UP.format(name="close_at_sunrise"))
     assert second.reload_checklist().startswith("checklist loaded")
     second.engine.run_cycle()
     assert "close_at_sunrise ran" not in second.recorder.messages

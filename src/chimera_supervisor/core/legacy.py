@@ -112,11 +112,12 @@ def convert_check(cfg: dict, warnings: list[str]) -> dict:
         when = "before" if mode < 0 else "after"
         reference = _TIME_REFERENCES.get(abs(mode))
         if reference is None:
+            # the legacy format gives reference times in UT
             raw = cfg.get("time")
             if isinstance(raw, datetime.time):
-                reference = f"{raw.hour:02d}:{raw.minute:02d}"
+                reference = f"{raw.hour:02d}:{raw.minute:02d} UT"
             elif raw is not None:
-                reference = str(raw)
+                reference = f"{raw} UT"
             else:
                 raise LegacyConversionError(f"CheckTime mode {mode} requires 'time'")
         out[when] = reference

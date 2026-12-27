@@ -3,6 +3,7 @@
 
 """Legacy-format conversion, validated against the real T80-South configs."""
 
+import datetime
 import os
 import pathlib
 
@@ -10,6 +11,7 @@ import pytest
 import yaml
 
 from chimera_supervisor.core import checklist, legacy
+from chimera_supervisor.core.conditions import parse_condition
 from chimera_supervisor.core.exceptions import ConfigError
 
 # the production files (a working copy also lives in this repo's untracked
@@ -61,6 +63,17 @@ def test_check_time_delta_becomes_offset():
         "offset": "-30m",
     }
     assert convert_check({"type": "CheckTime", "mode": -1, "deltaTime": 0.2})["offset"] == "12m"
+
+
+def test_check_time_reference_time_is_ut():
+    """The legacy format gives reference times in UT."""
+    converted = convert_check(
+        {"type": "CheckTime", "mode": 7, "time": datetime.time(8, 30)}
+    )
+    assert converted == {"condition": "time", "after": "08:30 UT"}
+    converted = convert_check({"type": "CheckTime", "mode": -7, "time": "21:00"})
+    assert converted == {"condition": "time", "before": "21:00 UT"}
+    assert parse_condition(converted, "test").reference == "21:00 UT"
 
 
 @pytest.mark.parametrize(

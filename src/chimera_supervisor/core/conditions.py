@@ -11,10 +11,11 @@ Every condition is a small dataclass parsed from a mapping like::
 
 Conditions are pure: ``evaluate(ctx, memory)`` reads instruments through the
 :class:`~chimera_supervisor.core.context.Context` (the dome and telescope
-conditions read only its snapshot, ``ctx.snapshot``) and returns a
-:class:`Result`; the only state they may keep between evaluations is the
-single timestamp held in the :class:`MemorySlot` the engine hands them
-(used by ``for:`` duration thresholds).
+conditions read only its snapshot, ``ctx.snapshot``, and the time, sun and
+night conditions take the snapshot's time and the context's sun) and returns
+a :class:`Result`; the only state they may keep between evaluations is the
+single timestamp held in the :class:`MemorySlot` the engine hands them (used
+by ``for:`` duration thresholds).
 """
 
 import abc
@@ -42,6 +43,7 @@ from chimera_supervisor.core.parsing import (
     check_keys,
     one_of,
 )
+from chimera_supervisor.core.sun import Night, SiteSun
 
 
 class Result(NamedTuple):
@@ -144,19 +146,70 @@ _TIME_REFERENCES = {
     "sunrise_twilight_begin",
     "sunrise_twilight_end",
 }
-_HHMM = re.compile(r"^(?P<h>\d{1,2}):(?P<m>\d{2})$")
+#: a clock time names its zone: "08:30 UT" or "05:30 local"
+_CLOCK = re.compile(
+    r"^(?P<h>[01]?\d|2[0-3]):(?P<m>[0-5]\d)\s+(?P<zone>ut|local)$", re.IGNORECASE
+)
+_BARE_CLOCK = re.compile(r"^\d{1,2}:\d{2}$")
+
+
+def _clock_time(noon: datetime.datetime, clock: re.Match) -> datetime.datetime:
+    """The one instant with the clock time of ``clock`` in the 24 h from
+    ``noon``, as naive UTC.
+
+    ``local`` is the host's time zone, the one the chimera Site's
+    localtime() reports. Python reads a naive datetime as host time, so the
+    offset is the one in force at that time of that date.
+    """
+    hour, minute = int(clock["h"]), int(clock["m"])
+    local = clock["zone"].lower() == "local"
+    start = noon
+    if local:
+        start = noon.replace(tzinfo=datetime.UTC).astimezone().replace(tzinfo=None)
+    instant = start.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if instant < start:
+        instant += datetime.timedelta(days=1)
+    if local:
+        return naive_utc(instant.astimezone(datetime.UTC))
+    return instant
+
+
+_NO_COORDINATES = (
+    "the site's coordinates are unknown: the supervisor could not read them "
+    "from the site"
+)
+
+
+def _sun(
+    ctx: Context,
+) -> tuple[datetime.datetime | None, SiteSun | None, str | None]:
+    """The cycle time and the sun at the site, as ``(time, sun, None)``, or
+    ``(None, None, reason)`` when a condition on the sun is unknown.
+
+    The time is the one of the snapshot, so the time, sun and night
+    conditions of a cycle see the same instant, and the sun is computed in
+    the supervisor, so neither asks the site.
+    """
+    if ctx.snapshot is None:
+        return None, None, "no snapshot in this cycle, so no cycle time"
+    if ctx.sun is None:
+        return None, None, _NO_COORDINATES
+    return ctx.snapshot.time, ctx.sun, None
 
 
 @dataclass(frozen=True)
 class TimeCondition(Condition):
-    """True when now is before/after a solar event (or fixed UT time) plus an
-    offset, e.g. ``after: sunset, offset: -2h`` = "within two hours of sunset
-    or later"."""
+    """True when now is before/after a solar event (or a clock time in UT or
+    local time) plus an offset, e.g. ``after: sunset, offset: -2h`` = "within
+    two hours of sunset or later".
+
+    Every reference is an event of the night under way, which runs from one
+    local mean noon to the next (see ``_reference_time``)."""
 
     kind: ClassVar[str] = "time"
 
     when: str  # "after" | "before"
-    reference: str  # one of _TIME_REFERENCES or "HH:MM" (UT)
+    reference: str  # one of _TIME_REFERENCES, "HH:MM UT" or "HH:MM local"
     offset: datetime.timedelta = datetime.timedelta(0)
 
     @classmethod
@@ -168,11 +221,23 @@ class TimeCondition(Condition):
             allowed={"condition", "after", "before", "offset"},
         )
         when = one_of(cfg, {"after", "before"}, kind="condition: time", source=source)
-        reference = str(cfg[when]).strip().lower()
-        if reference not in _TIME_REFERENCES and not _HHMM.match(reference):
+        raw = str(cfg[when]).strip()
+        reference = raw.lower()
+        clock = _CLOCK.match(raw)
+        if clock:
+            zone = "UT" if clock["zone"].lower() == "ut" else "local"
+            reference = f"{int(clock['h']):02d}:{clock['m']} {zone}"
+        elif _BARE_CLOCK.match(raw):
+            raise ConfigError(
+                f"condition: time: {when}: a clock time names its zone: write "
+                f'"{raw} UT" or "{raw} local", got {cfg[when]!r}',
+                source=source,
+            )
+        elif reference not in _TIME_REFERENCES:
             raise ConfigError(
                 f"condition: time: {when}: expected one of {sorted(_TIME_REFERENCES)} "
-                f'or "HH:MM" (UT), got {cfg[when]!r}',
+                f'or a clock time such as "08:30 UT" or "05:30 local", '
+                f"got {cfg[when]!r}",
                 source=source,
             )
         offset = datetime.timedelta(0)
@@ -191,54 +256,25 @@ class TimeCondition(Condition):
             out["offset"] = format_duration(self.offset)
         return out
 
-    def _reference_time(self, ctx: Context) -> datetime.datetime:
-        site = ctx.site
-        now = ctx.utcnow()
-        match = _HHMM.match(self.reference)
-        if match:
-            return now.replace(
-                hour=int(match["h"]), minute=int(match["m"]), second=0, microsecond=0
-            )
-        if self.reference == "sunset_twilight_end":
-            # computed from the sunset instant, as the legacy TimeHandler did
-            sunset = naive_utc(site.sunset(now.date()))
-            reference = naive_utc(site.sunset_twilight_end(sunset))
-        else:
-            reference = naive_utc(getattr(site, self.reference)(now.date()))
+    def _reference_time(self, night: Night) -> datetime.datetime:
+        """The reference in the night under way, in naive UTC.
 
-        # The site returns the NEXT occurrence of the event, so once the UTC
-        # date rolls over an EVENING reference jumps to tomorrow's - and a
-        # condition like `after: sunset` can never be true again for the
-        # night already under way. Seen 2026-07-22: open_dome_at_sunset went
-        # false at midnight, so a night interrupted after that could not be
-        # resumed and the dome stayed shut. Morning references are exempt:
-        # during the night the coming sunrise is genuinely ahead of us, and
-        # rolling one back would fire lock_dome_on_sunrise in the afternoon.
-        # After sunrise an evening condition is false until 12 h before its
-        # event, as in legacy's TimeHandler: `after:` keeps the coming event,
-        # `before:` the rolled-back one, which has passed.
-        if (
-            self.reference.startswith("sunset")
-            and reference - now > datetime.timedelta(hours=12)
-            and (self.when == "before" or now < naive_utc(site.sunrise(now.date())))
-        ):
-            reference -= datetime.timedelta(days=1)
-        # The mirror wrap: MORNING references resolve from today's midnight,
-        # so for the whole evening the "coming" sunrise is this MORNING's -
-        # 14 h stale - and `before: sunrise_twilight_begin` is false for the
-        # night just starting (2026-07-23: start_robobs could never fire
-        # after dusk). Once this morning's event is >12 h behind, the night
-        # under way runs toward tomorrow's: roll it forward. The afternoon
-        # (<12 h) keeps today's, so lock_dome_on_sunrise stays latched.
-        if self.reference.startswith(
-            "sunrise"
-        ) and now - reference > datetime.timedelta(hours=12):
-            reference += datetime.timedelta(days=1)
-        return reference
+        The night under way runs from the last local mean noon to the next.
+        Each solar reference is the first such event after that noon: the
+        evening events of the night that follows it, and the morning events
+        that end that night. A clock time is the one instant with that time
+        in the 24 h from that noon.
+        """
+        clock = _CLOCK.match(self.reference)
+        if clock:
+            return _clock_time(night.noon, clock)
+        return getattr(night, self.reference)
 
     def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
-        now = ctx.utcnow()
-        reference = self._reference_time(ctx) + self.offset
+        now, sun, unknown = _sun(ctx)
+        if unknown is not None:
+            return Result(None, unknown)
+        reference = self._reference_time(sun.night(now)) + self.offset
         if self.when == "after":
             passed = now > reference
         else:
@@ -252,6 +288,95 @@ class TimeCondition(Condition):
             passed,
             f"reference time {self.reference}{format_duration(self.offset) if self.offset else ''}"
             f" ({reference}): {state}; now {now}",
+        )
+
+
+@dataclass(frozen=True)
+class SunCondition(Condition):
+    """``above:`` or ``below:`` a sun altitude in degrees: the altitude of
+    the sun's centre with refraction, computed in the supervisor from the
+    site's coordinates (see core.sun)."""
+
+    kind: ClassVar[str] = "sun"
+
+    above: float | None = None
+    below: float | None = None
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "SunCondition":
+        label = "condition: sun"
+        check_keys(
+            cfg, kind=label, source=source, allowed={"condition", "above", "below"}
+        )
+        which = one_of(cfg, {"above", "below"}, kind=label, source=source)
+        limit = as_float(cfg[which], kind=label, key=which, source=source)
+        if not -90 <= limit <= 90:
+            raise ConfigError(
+                f"{label}: {which}: an altitude in degrees from -90 to 90, got {limit:g}",
+                source=source,
+            )
+        return cls(**{which: limit})
+
+    def to_config(self) -> dict:
+        if self.above is not None:
+            return {"condition": self.kind, "above": self.above}
+        return {"condition": self.kind, "below": self.below}
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        now, sun, unknown = _sun(ctx)
+        if unknown is not None:
+            return Result(None, unknown)
+        altitude = sun.altitude(now)
+        if self.above is not None:
+            which, limit, passed = "above", self.above, altitude > self.above
+        else:
+            which, limit, passed = "below", self.below, altitude < self.below
+        state = which if passed else f"not {which}"
+        return Result(passed, f"sun altitude {altitude:.1f} deg is {state} {limit:g}")
+
+
+@dataclass(frozen=True)
+class NightCondition(Condition):
+    """``half: evening`` or ``half: morning`` of the night under way.
+
+    The night's date changes at local mean noon. The evening runs from that
+    noon to the middle of the night, half way between its sunset and the
+    next sunrise; the morning runs from there to the next local noon.
+    """
+
+    kind: ClassVar[str] = "night"
+
+    half: str  # "evening" | "morning"
+
+    @classmethod
+    def _from_config(cls, cfg: dict, source: str) -> "NightCondition":
+        label = "condition: night"
+        check_keys(
+            cfg,
+            kind=label,
+            source=source,
+            allowed={"condition", "half"},
+            required={"half"},
+        )
+        half = as_choice(
+            cfg["half"], {"evening", "morning"}, kind=label, key="half", source=source
+        )
+        return cls(half=half)
+
+    def to_config(self) -> dict:
+        return {"condition": self.kind, "half": self.half}
+
+    def evaluate(self, ctx: Context, memory: MemorySlot) -> Result:
+        now, sun, unknown = _sun(ctx)
+        if unknown is not None:
+            return Result(None, unknown)
+        night = sun.night(now)
+        half = "evening" if now < night.midpoint else "morning"
+        return Result(
+            half == self.half,
+            f"the {half} of the night from sunset {night.sunset:%Y-%m-%d %H:%M} "
+            f"to sunrise {night.sunrise:%Y-%m-%d %H:%M} UT, middle at "
+            f"{night.midpoint:%H:%M} UT; now {now:%Y-%m-%d %H:%M} UT",
         )
 
 
