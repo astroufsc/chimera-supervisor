@@ -303,11 +303,13 @@ class FakeSwitch(Faults):
 
 
 class FakeStartStop(Faults):
-    """Scheduler or robobs stand-in."""
+    """Scheduler or robobs stand-in.  ``stop()`` moves the state to STOP,
+    as the core scheduler does, unless ``stuck``."""
 
     def __init__(self):
         self.status = "IDLE"
         self.running = False
+        self.stuck = False
         self.calls: list[str] = []
 
     def state(self):
@@ -321,9 +323,28 @@ class FakeStartStop(Faults):
 
     def stop(self):
         self.calls.append("stop")
+        if not self.stuck:
+            self.status = "STOP"
 
     def wake(self):
         self.calls.append("wake")
+
+
+class FakeCamera(Faults):
+    """A camera whose ``abort_exposure()`` returns, as the core's, whether
+    an exposure was aborted."""
+
+    def __init__(self):
+        self.exposing = False
+        self.calls: list[str] = []
+
+    def is_exposing(self):
+        return self.exposing
+
+    def abort_exposure(self, readout=True):
+        self.calls.append("abort_exposure")
+        aborted, self.exposing = self.exposing, False
+        return aborted
 
 
 def make_context(**overrides) -> Context:
@@ -344,6 +365,7 @@ def make_context(**overrides) -> Context:
         site=site,
         telescopes=[FakeTelescope()],
         domes=[FakeDome()],
+        cameras=[FakeCamera()],
         weather_stations=[FakeWeatherStation()],
         schedulers=[FakeStartStop()],
         robobs=[FakeStartStop()],

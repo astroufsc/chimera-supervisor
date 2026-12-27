@@ -57,6 +57,17 @@ database-loading step anymore. Print a commented example with::
 A taste::
 
     checklist:
+      stop_observing:            # a group: an item without conditions
+        menu: false
+        responses:
+          - action: robobs
+            do: stop
+          - action: scheduler
+            do: stop
+          - action: telescope
+            do: stop_tracking
+          - action: camera
+            do: abort_exposure
       close_on_dew:
         description: Close everything when close to condensation
         conditions:
@@ -65,7 +76,8 @@ A taste::
           - condition: dew_gap     # ambient temperature minus dew point
             below: 4               # degrees Celsius
         responses:
-          - action: stop_all
+          - action: procedure      # runs the responses of stop_observing
+            item: stop_observing
           - action: telescope
             do: close_cover
           - action: dome

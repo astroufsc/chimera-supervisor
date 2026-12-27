@@ -64,7 +64,8 @@ checklist:
     - condition: robobs
       running: true
     responses:
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
   on_scheduler_error:
     description: Scheduler reported an error -> notify the operator
     responses:

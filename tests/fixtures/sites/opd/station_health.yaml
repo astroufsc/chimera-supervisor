@@ -30,7 +30,8 @@ checklist:
       flag: close
     - action: notify
       message: LNA 40 cm - OPD weather station data is stale! Closing until data returns.
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
     - action: dome
       do: close_slit
     - action: lock

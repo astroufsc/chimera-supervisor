@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from chimera_supervisor.core import weather
-from chimera_supervisor.core.actions import Action, DomeAction, StopAllAction
+from chimera_supervisor.core.actions import Action, DomeAction
 from chimera_supervisor.core.checklist import ChecklistItem
 from chimera_supervisor.core.conditions import Condition, Result, TransientMemory
 from chimera_supervisor.core.context import Context
@@ -216,14 +216,17 @@ class Runner:
     line shows what the items did in the same cycle.
 
     In act mode the rules also act.  When the action becomes ``stop`` or
-    ``close`` they stop the observing, once.  While it is ``close`` they
-    send the close to the domes in each cycle until the slit of every dome
-    reads closed.  After a close that fails, the next try waits 1, 2, 4 and
-    then 8 cycles, and at most RETRY_MAX_WAIT, as a failed item does.  The
-    stop and the close are the ``stop_all`` and ``dome: close_slit``
-    actions, so they hold the command lock as a close does.  ``beat`` is
-    called before each of them, so that the heartbeat of the safety loop
-    allows for the command.
+    ``close`` they run the ``stop`` group, once.  When it becomes ``close``
+    they also run the ``close`` group, once, and in each cycle while it is
+    ``close`` they send the close of the slit to the domes until the slit of
+    every dome reads closed.  ``run`` runs a group as the safety engine runs
+    the responses of a safety item: those of SAFETY_RESPONSES on the safety
+    loop, and the others on the main loop.  After a close of the slit that
+    fails, the next try waits 1, 2, 4 and then 8 cycles, and at most
+    RETRY_MAX_WAIT, as a failed item does.  The close of the slit is the
+    ``dome: close_slit`` action, so it holds the command lock as a close
+    does.  ``beat`` is called before it, so that the heartbeat of the safety
+    loop allows for the command.
 
     With an ``open:`` key, when the action is open-allowed, the sun stays
     below ``sun_below`` for ``before_dawn`` and the conditions pass, the
@@ -241,10 +244,18 @@ class Runner:
         procedure: ChecklistItem | None = None,
         hand_off: Callable[[ChecklistItem, list[Action]], None] | None = None,
         beat: Callable[[], None] | None = None,
+        stop: ChecklistItem | None = None,
+        close: ChecklistItem | None = None,
+        run: Callable[[ChecklistItem], bool] | None = None,
     ):
         self.mode = mode
         self.log = log
         self.beat = beat
+        #: the groups of the section's ``stop:`` and ``close:``, and who runs
+        #: them
+        self.stop = stop
+        self.close = close
+        self.run = run
         self.tracker = Tracker(rules, previous.tracker if previous else None)
         #: what the rules chose in the last cycle; None before the first
         #: cycle and after a cycle that failed
@@ -325,6 +336,8 @@ class Runner:
             _broadcast(ctx, f"safety rules: {action}" + (reasons and f": {reasons}"))
         if action in (CLOSE, STOP) and previous not in (CLOSE, STOP):
             self._stop(ctx)
+        if action == CLOSE and previous != CLOSE:
+            self._close(ctx)
         if action != CLOSE:
             self._retry = None
             return
@@ -344,7 +357,7 @@ class Runner:
             if not due:
                 return
         try:
-            self._close(ctx)
+            self._close_slit(ctx)
         except Exception as e:
             self._close_failed(ctx, e, now)
             return
@@ -352,12 +365,25 @@ class Runner:
             self._closed_again(ctx)
 
     def _stop(self, ctx: Context) -> None:
-        """Stop the observing: robobs, the scheduler and the tracking."""
-        if self.beat is not None:
-            self.beat()
-        StopAllAction().execute(ctx)
+        """Stop the observing: run the ``stop`` group."""
+        self._run_group(ctx, self.stop)
 
     def _close(self, ctx: Context) -> None:
+        """Close the observatory: run the ``close`` group, if any."""
+        self._run_group(ctx, self.close)
+
+    def _run_group(self, ctx: Context, group: ChecklistItem | None) -> None:
+        """Run ``group`` with ``run``.  A response that fails is broadcast,
+        and the group does not run again."""
+        if group is None or self.run is None:
+            return
+        if not self.run(group):
+            _broadcast(
+                ctx,
+                f"safety rules: a response of the group {group.name} failed",
+            )
+
+    def _close_slit(self, ctx: Context) -> None:
         """Close the slit of every dome with the ``dome: close_slit`` action:
         it holds the command lock and goes before the other waiting
         commands, it reads the slit first and sends nothing to a slit that

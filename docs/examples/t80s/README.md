@@ -36,11 +36,18 @@ CloseOnWind:
     - {condition: wind_speed, above: 16.0}
     - {condition: flag, instrument: dome, not_locked_with_key: wind}
   responses:
-    - {action: stop_all}
+    - {action: robobs, do: stop}            # the four responses of StopAll
+    - {action: scheduler, do: stop}
+    - {action: telescope, do: stop_tracking}
+    - {action: camera, do: abort_exposure}
     - {action: telescope, do: close_cover}
     - {action: dome, do: close_slit}
     - {action: lock, instrument: dome, key: wind}
 ```
+
+The server test set below puts the stop responses in one response group,
+`stop_observing`, which each item calls with
+`{action: procedure, item: stop_observing}`.
 
 (One embedded webcam credential in the production set was stripped for
 publication.)
@@ -95,6 +102,9 @@ Adaptations, all noted per item in the files:
   collapse to one.
 - `run_script` and robobs actions dropped (no observatory filesystem, no
   robobs).
+- each `StopAll` → a call of the response group `stop_observing` in
+  `weather_locks.yaml`, which stops the scheduler and the tracking and
+  aborts the exposure.
 - LAN webcam photos → one representative `send_photo` with a public URL
   (exercises Telegram photo delivery); the rest dropped.
 - Scheduler queue files → chimera's own `sample-sched.yaml`, which the fake

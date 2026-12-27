@@ -1,6 +1,8 @@
 # Sanitized copy of checklist/production.yaml from the t80s repository.
 # Made by tests/fixtures/sites/refresh.py: do not edit by hand.
 safety:
+  stop: stop_observing
+  close: close_down
   humidity:
     close_above: 85
     reopen_below: 70
@@ -111,7 +113,8 @@ checklist:
       question: Stop Scheduler?
       timeout: 2m
     responses:
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
   SwitchDomeLightOnSunrise:
     description: manager_checklist.db list id 101
     conditions:
@@ -273,20 +276,10 @@ checklist:
     - condition: dew_gap
       below: 4.0
     responses:
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
-    - action: stop_all
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: lock
       instrument: dome
       key: dew
@@ -302,20 +295,10 @@ checklist:
     - action: dome
       do: slew
       azimuth: 90.0
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
-    - action: stop_all
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: lock
       instrument: dome
       key: wind
@@ -329,20 +312,10 @@ checklist:
       instrument: dome
       not_locked_with_key: humidity
     responses:
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
-    - action: stop_all
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: lock
       instrument: dome
       key: humidity
@@ -356,20 +329,10 @@ checklist:
       instrument: dome
       not_locked_with_key: dew
     responses:
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
-    - action: stop_all
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: lock
       instrument: dome
       key: dew
@@ -383,20 +346,10 @@ checklist:
       instrument: dome
       not_locked_with_key: wind
     responses:
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
-    - action: stop_all
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: lock
       instrument: dome
       key: wind
@@ -431,20 +384,10 @@ checklist:
       question: Park telescope?
       timeout: 2m
     responses:
-    - action: stop_all
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: dome
       do: slew
       azimuth: 90.0
@@ -471,20 +414,10 @@ checklist:
     - condition: dome
       slit: open
     responses:
-    - action: stop_all
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
-    - action: telescope
-      do: close_cover
-    - action: fan
-      do: switch_off
-      fan: ''
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: dome
       do: slew
       azimuth: 90.0
@@ -687,7 +620,8 @@ checklist:
       after: sunrise
       offset: 6m
     responses:
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
     - action: fan
       do: switch_on
       fan: /CSKFan/DomeFanEast
@@ -832,20 +766,10 @@ checklist:
       question: Completely close the telescope?
       timeout: 2m
     responses:
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
-    - action: stop_all
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: dome
       do: slew
       azimuth: 90.0
@@ -860,20 +784,10 @@ checklist:
     - action: lock
       instrument: dome
       key: operator
-    - action: stop_all
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: fan
-      do: switch_off
-      fan: /SchneiderOTBFan/M1
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: dome
       do: slew
       azimuth: 90.0
@@ -892,7 +806,8 @@ checklist:
     - condition: scheduler
       state: busy
     responses:
-    - action: stop_all
+    - action: procedure
+      item: stop_observing
   OpenDomeFlapAtNightStart:
     description: manager_checklist.db list id 207
     on_error: abort
@@ -966,17 +881,10 @@ checklist:
       instrument: dome
       not_locked_with_key: transparency
     responses:
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanEast
-    - action: fan
-      do: switch_off
-      fan: /CSKFan/DomeFanWest
-    - action: stop_all
-    - action: telescope
-      do: close_cover
-    - action: dome
-      do: close_slit
+    - action: procedure
+      item: stop_observing
+    - action: procedure
+      item: close_down
     - action: lock
       instrument: site
       key: transparency
@@ -1012,5 +920,34 @@ checklist:
     - condition: dome
       slit: open
     responses:
+    - action: dome
+      do: close_slit
+  stop_observing:
+    description: Stop robobs, the scheduler, the tracking and the exposure.
+    menu: false
+    responses:
+    - action: robobs
+      do: stop
+    - action: scheduler
+      do: stop
+    - action: telescope
+      do: stop_tracking
+    - action: camera
+      do: abort_exposure
+  close_down:
+    description: Switch the fans off, close the mirror cover and the slit.
+    menu: false
+    responses:
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanEast
+    - action: fan
+      do: switch_off
+      fan: /CSKFan/DomeFanWest
+    - action: fan
+      do: switch_off
+      fan: /SchneiderOTBFan/M1
+    - action: telescope
+      do: close_cover
     - action: dome
       do: close_slit
