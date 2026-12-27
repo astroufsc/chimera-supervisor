@@ -439,7 +439,7 @@ def test_the_timeout_kills_a_child_that_left_the_process_group(tmp_path):
     )
 
     with pytest.raises(ActionError, match="timed out"):
-        run({"action": "run_script", "path": path, "timeout": 1}, make_context())
+        run({"action": "run_script", "path": path, "timeout": "1s"}, make_context())
 
     alive.unlink(missing_ok=True)
     time.sleep(0.3)
@@ -463,7 +463,7 @@ def test_the_session_kill_does_not_need_ps(tmp_path, monkeypatch):
     )
 
     with pytest.raises(ActionError, match="timed out"):
-        run({"action": "run_script", "path": path, "timeout": 1}, make_context())
+        run({"action": "run_script", "path": path, "timeout": "1s"}, make_context())
 
     alive.unlink(missing_ok=True)
     time.sleep(0.3)
@@ -483,7 +483,7 @@ def test_the_message_names_a_child_that_left_the_session(tmp_path, monkeypatch):
 
     try:
         with pytest.raises(ActionError, match="timed out"):
-            run({"action": "run_script", "path": path, "timeout": 1}, ctx)
+            run({"action": "run_script", "path": path, "timeout": "1s"}, ctx)
     finally:
         os.kill(int(pid.read_text()), signal.SIGKILL)
 

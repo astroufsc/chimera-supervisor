@@ -134,12 +134,20 @@ def test_lamp_on_off():
     assert not ctx.resolve("/Lamp/dome").on
 
 
-def test_set_flag_by_name_and_legacy_int():
+def test_set_flag_by_name():
     ctx = make_context()
     run({"action": "set_flag", "instrument": "site", "flag": "ready"}, ctx)
     assert ctx.flags.get_flag("site") == Flag.READY
-    run({"action": "set_flag", "instrument": "site", "flag": 3}, ctx)
+    run({"action": "set_flag", "instrument": "site", "flag": "CLOSE"}, ctx)
     assert ctx.flags.get_flag("site") == Flag.CLOSE
+
+
+@pytest.mark.parametrize("number", [1, 3, "1"])
+def test_set_flag_refuses_a_number(number):
+    with pytest.raises(ConfigError, match="write one of unset, ready"):
+        parse_action(
+            {"action": "set_flag", "instrument": "site", "flag": number}, "test"
+        )
 
 
 def test_lock_unlock_round_trip():
@@ -154,7 +162,7 @@ def test_unlock_with_remaining_keys_does_not_raise():
     ctx = make_context()
     ctx.flags.lock("dome", "dew")
     ctx.flags.lock("dome", "operator")
-    # partial release is not an ActionError (legacy tolerated it)
+    # a partial release is not an ActionError: the other keys still hold
     run({"action": "unlock", "instrument": "dome", "key": "dew"}, ctx)
     assert ctx.flags.get_flag("dome") == Flag.LOCK
 
@@ -212,7 +220,19 @@ def test_run_script_timeout_kills_hung_script(tmp_path):
 
 def test_run_script_timeout_must_be_positive():
     with pytest.raises(ConfigError):
-        parse_action({"action": "run_script", "path": "/x.sh", "timeout": 0}, "test")
+        parse_action({"action": "run_script", "path": "/x.sh", "timeout": "0s"}, "test")
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"action": "run_script", "path": "/x.sh", "timeout": 600},
+        {"action": "ask_operator", "question": "Go?", "timeout": 600},
+    ],
+)
+def test_action_timeout_needs_a_unit(cfg):
+    with pytest.raises(ConfigError, match="timeout: duration 600 has no unit"):
+        parse_action(cfg, "test")
 
 
 def test_run_script_background_does_not_block(tmp_path):
@@ -322,7 +342,7 @@ def test_run_script_config_roundtrip():
         "background": True,
         "quiet": True,
     }
-    # defaults stay out of the config (legacy converter emits the bare form)
+    # defaults stay out of the config
     assert parse_action(
         {"action": "run_script", "path": "/x.sh"}, "test"
     ).to_config() == {

@@ -24,7 +24,6 @@ src/chimera_supervisor/
 │   ├── actions.py         # action catalog (one class per action, registry)
 │   ├── engine.py          # checklist engine: evaluate conditions, fire actions
 │   ├── checklist.py       # ChecklistItem dataclass + load/validate from YAML
-│   ├── legacy.py          # legacy (mode-number) format reader + converter
 │   ├── flags.py           # InstrumentOperationFlag & friends (stdlib enums)
 │   └── exceptions.py
 ├── persistence/
@@ -32,7 +31,7 @@ src/chimera_supervisor/
 ├── notification.py        # Notifier protocol + NullNotifier (tests, headless)
 ├── telegrambot.py         # TelegramNotifier: python-telegram-bot v21+, isolated
 └── cli/
-    └── supervisor.py      # chimera-supervisor: validate / migrate / control
+    └── supervisor.py      # chimera-supervisor: validate / control
 ```
 
 ## Configuration
@@ -70,7 +69,7 @@ and the files read last are the ones that run. Every parse error, a plain
 `ConfigError` with the file name. The Telegram bot starts last in
 `__start__`, so it never answers for a supervisor whose start failed.
 
-### New format
+### Format
 
 Top-level mapping `checklist:` of item-name → item (matches the `example.yaml`
 brainstorm; names must be unique across all loaded files):
@@ -80,12 +79,12 @@ checklist:
   open_dome_at_sunset:
     description: Open dome at sunset and start fans
     active: true                # default true
-    run: on_change              # on_change (default) | always   [was: eager]
-    on_error: continue          # continue (default) | abort     [was: eager_response]
+    run: on_change              # on_change (default) | always
+    on_error: continue          # continue (default) | abort
     conditions:                 # ALL must hold (AND); OR = write a second item
       - condition: time
         after: sunset           # sunset|sunrise, *_twilight_begin|*_twilight_end, "HH:MM" UT
-        offset: -2h             # "30m", "-2h", "1h30m", or plain hours (float)
+        offset: -2h             # "30m", "-2h", "1h30m": the unit is required
       - condition: dome
         slit: closed            # slit/flap: open|closed
       - condition: flag
@@ -116,80 +115,32 @@ checklist:
         url: http://camera.example/image.jpg
 ```
 
-Full condition catalog (legacy `type`/`mode` → new form):
+`docs/configuration.rst` lists every condition and action with its keys.
 
-| legacy | new |
-|---|---|
-| `CheckTime mode=±1/0, deltaTime` | `condition: time, after/before: sunset, offset:` |
-| `CheckTime mode=±2` | `after/before: sunset_twilight_begin` |
-| `CheckTime mode=±3` | `after/before: sunset_twilight_end` |
-| `CheckTime mode=±4` | `after/before: sunrise` |
-| `CheckTime mode=±5` | `after/before: sunrise_twilight_begin` |
-| `CheckTime mode=±6` | `after/before: sunrise_twilight_end` |
-| `CheckTime mode>6, time` | `after/before: "HH:MM"` |
-| `CheckDome 0/1/2/3` | `condition: dome, slit: open/closed, flap: open/closed` |
-| `CheckTelescope ±1..±4` | `condition: telescope, state: [not_]parked/cover_open/cover_closed/[not_]slewing/[not_]tracking` |
-| `CheckTelescope ±5` | `state: m1_warmer_than_front_ring / m1_cooler_than_front_ring` |
-| `CheckWeatherStation mode 0/1, index` | `condition: weather_station, station: N, state: ok/stale` |
-| `CheckHumidity 0 / 1` | `condition: humidity, above: X` / `below: X, for: 1h` |
-| `CheckTemperature 0 / 1` | `condition: temperature, below: X` / `above: X, for: 1h` |
-| `CheckWindSpeed 0 / 1` | `condition: wind_speed, above: X` / `below: X, for: 1h` |
-| `CheckTransparency 0 / 1` | `condition: transparency, below: X` / `above: X, for: 1h` |
-| `CheckDew 0 / 1 (tempdiff)` | `condition: dew_gap, below: X` / `above: X, for: 1h` (gap = T − T_dew) |
-| `CheckDewPoint` | `condition: dew_point, below/above: X` |
-| `CheckInstrumentFlag 0/1/2/3` | `condition: flag, is:/is_not:/locked_with_key:/not_locked_with_key:` |
-| `AskListener question waittime` | `condition: ask_operator, question:, timeout: 120s` |
+Durations accept `"90s"`, `"30m"`, `"2h"` and `"1h30m"`. A bare number has
+no unit and is refused when the file loads. A flag is a name such as
+`ready`; a number is refused.
 
-Action catalog:
+The supervisor reads only this format. A checklist of the 1.x format (a list
+under `checklist:`, with numeric `mode` codes) fails to load, and
+`chimera-supervisor validate` reports it. Convert 1.x checklists to this
+format before an upgrade.
 
-| legacy | new |
-|---|---|
-| `DomeAction 0/1/2/3` | `action: dome, do: open_slit/close_slit/open_flap/close_flap` |
-| `DomeAction 4 parameter` | `action: dome, do: slew, azimuth: 90 / oppose_sun` |
-| `DomeAction 9/10` | `action: dome, do: track/stand` |
-| `DomeAction 5/6 "fan[,speed]"`, `TelescopeAction 8/9` | `action: fan, do: switch_on/switch_off, fan:, speed:` |
-| `DomeAction 7/8 parameter` | `action: lamp, do: switch_on/switch_off, lamp:` |
-| `TelescopeAction 0/1/2/3/7` | `action: telescope, do: unpark/park/open_cover/close_cover/stop_tracking` |
-| `TelescopeAction 5/6` | `action: telescope, do: slew, alt:/az:` or `ra:/dec:` |
-| `SetInstrumentFlag flag=1,3…` | `action: set_flag, instrument:, flag: ready/close/…` (names, not ints) |
-| `LockInstrument`/`UnlockInstrument` | `action: lock/unlock, instrument:, key:` |
-| `SendTelegram message` | `action: notify, message:` |
-| `SendPhoto path` | `action: send_photo, url:, message:` |
-| `ExecuteScript filename` | `action: run_script, path:` |
-| `ConfigureScheduler filename` | `action: configure_scheduler, file:` |
-| `StartScheduler`/`StopScheduler` | `action: scheduler, do: start/stop` |
-| `StartRobObs`/`StopRobObs` | `action: robobs, do: start/stop/wake` |
-| `StopAll` | `action: stop_all` |
-| `Question` | `action: ask_operator, question:, timeout:` |
-
-Durations accept `"90s"`, `"30m"`, `"2h"`, `"1h30m"`, or bare numbers
-(hours for `offset:`/`for:`, seconds for `timeout:` — matching legacy units).
-
-### Legacy format & migration
-
-`core/legacy.py` reads the old `checklist:`-list format (types + modes) and
-converts each item into the new model — this is also how we prove equivalence.
-`chimera-supervisor migrate <in> [-o out]` rewrites old files to the new format.
-The test suite converts **all** T80-South production files and asserts each
-legacy check/response maps to the intended condition/action with identical
-parameters. The engine itself only knows the new model; legacy support is a
-pure front-end conversion.
-
-### Controller `__config__` (renamed keys)
+### Controller `__config__`
 
 ```
 site, telescope, camera, dome, scheduler, robobs, weatherstations   (locations; comma-list ok)
-fans:                    (was implicit in DomeAction parameters; optional list for discovery)
-checklist_dir:           NEW  directory of checklist YAMLs
-state_db:                NEW  path of runtime-state sqlite (default ~/.chimera/supervisor_state.db)
-telegram_token:          was telegram-token
-telegram_broadcast_ids:  was telegram-broascast-ids (typo fixed)
-telegram_listen_ids:     was telegram-listen-ids
-photo_verify_ssl:        NEW  verify TLS on send_photo fetches (default True;
-                              False trusts self-signed external feeds too —
-                              private-network hosts are trusted regardless)
-freq:                    unchanged (Hz)
-max_weather_age:         was max_mins (minutes)
+checklist_dir:           directory of checklist YAMLs
+state_db:                path of runtime-state sqlite (default ~/.chimera/supervisor_state.db)
+telegram_token:          Telegram bot token
+telegram_broadcast_ids:  chat ids that get the broadcasts
+telegram_listen_ids:     chat ids allowed to answer questions
+photo_verify_ssl:        verify TLS on send_photo fetches (default True;
+                         False trusts self-signed external feeds too —
+                         private-network hosts are trusted regardless)
+freq:                    checklist frequency (Hz)
+max_weather_age:         minutes before weather data is stale
+proxy_timeout:           bound on every proxied instrument call (seconds)
 ```
 
 ## Repository split
@@ -304,18 +255,18 @@ supervisor logic:
   transport delegating to `OperatorCommands`) and plugs into the controller's
   `_setup_notifier()` unchanged.
 
-Commands are only accepted from the configured chat ids (the legacy bot
-accepted `/run` from anyone). A command that is more than 2 minutes old when
-the bot receives it does not run, and the bot tells the chat so: Telegram
-keeps the commands sent while the bot is down and delivers them later. No
-telegram import happens unless a token is configured.
+Commands are only accepted from the configured chat ids. A command that is
+more than 2 minutes old when the bot receives it does not run, and the bot
+tells the chat so: Telegram keeps the commands sent while the bot is down and
+delivers them later. No telegram import happens unless a token is
+configured.
 
 ## RobObs port (in the chimera-robobs repository)
 
 Mechanical-but-careful port: Python 3 syntax, snake_case chimera API, injected
-session factory, restored missing imports in `algorithms/base.py` (the legacy
-tree is broken at runtime — every algorithm call `NameError`s), and the known
-bugs fixed (wrong-DB backups in the CLI, uncommitted `reset_scheduler` session,
+session factory, restored missing imports in `algorithms/base.py` (without
+them every algorithm call raises `NameError`), and the known bugs fixed
+(wrong-DB backups in the CLI, uncommitted `reset_scheduler` session,
 `RecurrentDB.blockid` tuple assignment, `Projects.__str__`). Behavior is
 otherwise preserved; it needs on-sky validation before production use. See
 `chimera-robobs/docs/robobs-port-notes.md`.
@@ -324,10 +275,8 @@ otherwise preserved; it needs on-sky validation before production use. See
 
 - `pytest`; no hardware, no network, no bus needed for the core: conditions
   and actions take plain proxies/values, so tests use lightweight fakes.
-- Config: every t80s production file parses (legacy), migrates, re-parses
-  (new), and the resulting item trees are semantically compared field by field.
-  Real files are read from `supervisor/` (untracked copy in this repo) or
-  `T80S_SUPERVISOR_DIR`; sanitized fixtures cover CI.
+- Config: checklist documents parse, dump and re-parse to the same items;
+  each condition and action rejects keys and values it does not know.
 - StateStore: full coverage including lock-key edge cases (the multi-key
   unlock rules).
 - Engine: status-change vs always, on_error modes, abort, persistence of

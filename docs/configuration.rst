@@ -72,9 +72,11 @@ Semantics
 Durations
 ---------
 
-Anywhere a duration is accepted: ``"90s"``, ``"30m"``, ``"2h"``,
-``"1h30m"``, or a bare number — hours for ``offset:``/``for:``, seconds for
-``timeout:`` (matching the units the legacy format used).
+Anywhere a duration is accepted (``offset:``, ``for:``, ``timeout:``):
+``"90s"``, ``"30m"``, ``"2h"``, ``"1h30m"``, with an optional leading sign
+(``-2h``). A duration must name its unit: a bare number such as ``for: 5``
+is refused when the file loads, and the error says how to write it
+(``5h``, ``5m`` or ``5s``).
 
 Conditions
 ----------
@@ -154,6 +156,8 @@ what rain later does to the humidity or the cloud cover::
   one item can cover every lock key that requires a closed dome. The value
   must be a non-empty list of keys: a single key that is not in a list, or an
   empty list, is a configuration error.
+
+  A flag is a name. A number (``is: 1``) is refused when the file loads.
 
 ``ask_operator`` — ask via the notifier (Telegram); passes on "yes"::
 
@@ -309,5 +313,5 @@ matching chimera event arrives:
 * ``on_scheduler_error`` — the scheduler finished a program with an ERROR
   status.
 * ``on_object_too_low`` — telescope tracking stopped with
-  ``OBJECT_TOO_LOW`` (the 1.x behavior of force-restarting robobs is gone;
-  define this item to choose the reaction).
+  ``OBJECT_TOO_LOW``. The supervisor only broadcasts the stop: define this
+  item to choose the reaction.

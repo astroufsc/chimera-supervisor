@@ -53,8 +53,8 @@ def test_unlock_needs_every_key_released(store):
     assert store.get_flag("dome") == Flag.LOCK
 
     assert store.unlock("dome", "operator") is True
-    # fully unlocked -> CLOSE (legacy behavior: unlocked instruments must be
-    # explicitly reopened)
+    # fully unlocked -> CLOSE: unlocked instruments must be explicitly
+    # reopened
     assert store.get_flag("dome") == Flag.CLOSE
     assert store.active_keys("dome") == []
 
@@ -197,12 +197,10 @@ def test_volatile_reset_skips_unconfigured_and_locked():
     assert store.get_flag("scheduler") == Flag.LOCK
 
 
-def test_flag_parse_rejects_out_of_range_integers():
-    """Negative indices used to wrap: parse(-1) returned ERROR. The legacy
-    format uses -1/-2 for the INVERSE of a mode elsewhere, so a mis-mapped
-    conversion could land here and be accepted as a valid flag."""
-    assert Flag.parse(1) == Flag.READY
-    for bad in (-1, -6, 99):
+def test_flag_parse_takes_names_only():
+    assert Flag.parse("ready") == Flag.READY
+    assert Flag.parse(" Close ") == Flag.CLOSE
+    for bad in (0, 1, -1, 99, True, None, "1", "readyy"):
         with pytest.raises(ValueError, match="unknown instrument flag"):
             Flag.parse(bad)
 

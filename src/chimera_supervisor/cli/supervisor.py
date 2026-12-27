@@ -6,7 +6,6 @@
 Offline commands (no running chimera needed):
 
     chimera-supervisor validate <file-or-dir>...
-    chimera-supervisor migrate  <legacy.yaml>... [-o OUTDIR]
     chimera-supervisor example
 
 Online commands (talk to a running Supervisor controller):
@@ -21,11 +20,11 @@ import pathlib
 import random
 import sys
 
-from chimera_supervisor.core import checklist, legacy
+from chimera_supervisor.core import checklist
 from chimera_supervisor.core.exceptions import ConfigError
 
 EXAMPLE = """\
-# chimera-supervisor checklist example (new format).
+# chimera-supervisor checklist example.
 # Conditions are ANDed; for OR write two items. Items without conditions are
 # manual procedures ("/run" or CLI run). See docs/configuration.rst.
 checklist:
@@ -103,8 +102,7 @@ checklist:
 
 
 def cmd_validate(args) -> int:
-    """Validate checklist files (new format; legacy files are validated
-    through the converter and reported as needing migration)."""
+    """Validate checklist files."""
     failures = 0
     paths: list[pathlib.Path] = []
     for target in args.paths:
@@ -119,17 +117,8 @@ def cmd_validate(args) -> int:
     for path in paths:
         try:
             doc = checklist.read_document(path)
-            if checklist.is_legacy_document(doc):
-                items, _, warnings = legacy.convert_file(path)
-                note = (
-                    f"legacy format, {len(items)} item(s) — convert it with 'migrate'"
-                )
-                for warning in warnings:
-                    print(f"      warning: {warning}")
-            else:
-                items = checklist.parse_document(doc, str(path))
-                note = f"{len(items)} item(s)"
-            print(f"OK    {path}: {note}")
+            items = checklist.parse_document(doc, str(path))
+            print(f"OK    {path}: {len(items)} item(s)")
         except ConfigError as e:
             print(f"FAIL  {path}: {e}")
             failures += 1
@@ -137,35 +126,6 @@ def cmd_validate(args) -> int:
     if failures:
         print(f"\n{failures} file(s) failed validation")
     return 1 if failures else 0
-
-
-def cmd_migrate(args) -> int:
-    """Convert legacy checklist files to the new format."""
-    status = 0
-    outdir = pathlib.Path(args.output) if args.output else None
-    if outdir:
-        outdir.mkdir(parents=True, exist_ok=True)
-    for target in args.files:
-        path = pathlib.Path(target)
-        try:
-            items, converted, warnings = legacy.convert_file(path)
-        except ConfigError as e:
-            print(f"FAIL  {path}: {e}", file=sys.stderr)
-            status = 1
-            continue
-        for warning in warnings:
-            print(f"warning: {warning}", file=sys.stderr)
-        text = checklist.dump_items(items)
-        if outdir:
-            destination = outdir / path.name
-            destination.write_text(text)
-            print(
-                f"OK    {path} -> {destination} ({len(items)} item(s))", file=sys.stderr
-            )
-        else:
-            print(f"# migrated from {path}")
-            print(text)
-    return status
 
 
 def cmd_example(args) -> int:
@@ -313,13 +273,6 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("validate", help="validate checklist files or directories")
     p.add_argument("paths", nargs="+")
     p.set_defaults(func=cmd_validate)
-
-    p = sub.add_parser("migrate", help="convert legacy files to the new format")
-    p.add_argument("files", nargs="+")
-    p.add_argument(
-        "-o", "--output", help="directory for converted files (default: stdout)"
-    )
-    p.set_defaults(func=cmd_migrate)
 
     p = sub.add_parser("example", help="print an example checklist file")
     p.set_defaults(func=cmd_example)

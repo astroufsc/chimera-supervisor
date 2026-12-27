@@ -6,10 +6,8 @@ a configurable checklist of **conditions → responses** that opens and closes
 the observatory, enforces weather and safety locks, and talks to the
 operators through Telegram.
 
-This is version 2.0, a full refactor targeting chimera 0.2 / Python 3.13.
-It was rewritten from the Python-2 original; the checklist configuration
-format changed from numeric ``mode`` codes to a human-readable one (a
-converter is included, see *Migrating* below).
+This is version 2.0, a full refactor targeting chimera 0.2 / Python 3.13,
+with a human-readable checklist format (see *Upgrading from 1.x* below).
 
 The robotic-observation subsystem (RobObs) that used to live in this package
 was extracted to its own repository, chimera-robobs_. The supervisor can
@@ -96,7 +94,6 @@ Command line
 Offline (no running chimera needed)::
 
     chimera-supervisor validate <file-or-dir>...     # check configs
-    chimera-supervisor migrate <legacy.yaml> -o DIR  # convert old configs
     chimera-supervisor example                       # print an example
 
 Online::
@@ -105,22 +102,17 @@ Online::
     chimera-supervisor lock <instrument> <key> | unlock <instrument> <key>
     chimera-supervisor start | stop
 
-Migrating from 1.x
+Upgrading from 1.x
 ------------------
 
-1. Convert your checklist files: ``chimera-supervisor migrate old/*.yaml -o
-   ~/.chimera/supervisor`` (every numeric mode becomes words; the tool
-   refuses anything it cannot map). A complete real-world example — the
-   T80-South production set, converted and curated — lives in
-   ``docs/examples/t80s/``.
-2. Update the controller config keys: ``telegram-token`` →
-   ``telegram_token``, ``telegram-broascast-ids`` →
-   ``telegram_broadcast_ids`` (typo fixed), ``telegram-listen-ids`` →
-   ``telegram_listen_ids``, ``max_mins`` → ``max_weather_age``; add
-   ``checklist_dir``.
-3. The old ``manager_checklist.db`` / ``manager_status.db`` are not used
-   anymore; runtime state lives in ``supervisor_state.db`` (instrument
-   flags, lock keys, item status). Flags start over as ``unset``.
+1. The supervisor reads only the 2.0 checklist format. Convert the 1.x
+   checklists to it before you install this version, and check the result
+   with ``chimera-supervisor validate <dir>``.
+2. Write the controller keys in ``chimera.config`` with their 2.0 names.
+   ``docs/DESIGN.md`` lists every key.
+3. Runtime state lives in ``supervisor_state.db`` (instrument flags, lock
+   keys, item status). The supervisor reads no 1.x database, so the flags
+   start as ``unset``.
 
 Development
 -----------
@@ -130,9 +122,6 @@ Development
     uv sync
     uv run pytest
     uv run ruff check
-
-The test suite validates the converter against the full set of T80-South
-production configs (set ``T80S_SUPERVISOR_DIR`` to point at them).
 
 License
 -------

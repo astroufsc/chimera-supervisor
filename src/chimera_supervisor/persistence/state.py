@@ -197,7 +197,8 @@ class StateStore:
 
     def unlock(self, instrument: str, key: str) -> bool:
         """Release one key.  Returns True when the instrument became fully
-        unlocked (flag goes to CLOSE, matching the legacy behavior); False
+        unlocked (flag goes to CLOSE, so it must be opened again on
+        purpose); False
         when it wasn't locked or didn't hold that key (a no-op, so periodic
         unlock items don't produce noise); raises StatusUpdateError when the
         key was released but other keys still hold the lock."""

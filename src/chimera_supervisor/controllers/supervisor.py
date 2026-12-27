@@ -83,7 +83,7 @@ class Supervisor(ChimeraObject):
         "scheduler": None,  # comma-separated locations allowed
         "robobs": None,
         "weatherstations": None,
-        # directory with checklist YAML files (new format)
+        # directory with checklist YAML files
         "checklist_dir": os.path.join(SYSTEM_CONFIG_DIRECTORY, "supervisor"),
         # runtime state (flags, lock keys, item status)
         "state_db": os.path.join(SYSTEM_CONFIG_DIRECTORY, "supervisor_state.db"),

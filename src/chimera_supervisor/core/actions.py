@@ -104,7 +104,7 @@ def _broadcast(ctx: Context, message: str) -> None:
 
 def _guarded_open(ctx: Context, instrument: str, is_done, do_open, what: str) -> None:
     """Open something only if the flag board allows it, marking the
-    instrument OPERATING first (legacy openFunc semantics)."""
+    instrument OPERATING first."""
     if not ctx.flags.can_open(instrument):
         _broadcast(ctx, f"Cannot {what} due to supervisor constraints.")
         raise ActionError(f"cannot {what}: supervisor constraints")
@@ -128,8 +128,8 @@ def _guarded_open(ctx: Context, instrument: str, is_done, do_open, what: str) ->
 
 
 def _guarded_close(ctx: Context, instrument: str, is_open, do_close, what: str) -> None:
-    """Close something regardless of flag bookkeeping problems (legacy
-    closeFunc semantics: closing must always be attempted).
+    """Close something regardless of flag bookkeeping problems: closing
+    must always be attempted.
 
     The close is skipped only when ``is_open()`` answers that it is already
     closed. A failed read leaves the state unknown, so the close is sent."""
@@ -743,7 +743,7 @@ class AskOperatorAction(Action):
         timeout = datetime.timedelta(seconds=60)
         if "timeout" in cfg:
             try:
-                timeout = parse_duration(cfg["timeout"], default_unit="s")
+                timeout = parse_duration(cfg["timeout"])
             except ValueError as e:
                 raise ConfigError(
                     f"action: ask_operator: timeout: {e}", source=source
@@ -973,8 +973,12 @@ class RunScriptAction(Action):
         )
         timeout = cls._DEFAULT_TIMEOUT
         if "timeout" in cfg:
-            # bare numbers are seconds, like the operator ask timeouts
-            timeout = parse_duration(cfg["timeout"], default_unit="s")
+            try:
+                timeout = parse_duration(cfg["timeout"])
+            except ValueError as e:
+                raise ConfigError(
+                    f"action: run_script: timeout: {e}", source=source
+                ) from None
             if timeout <= datetime.timedelta(0):
                 raise ConfigError(
                     f"action: run_script: timeout must be positive, got {cfg['timeout']!r}",
@@ -1345,7 +1349,7 @@ class RobObsAction(Action):
 class StopAllAction(Action):
     """Emergency stop: close the scheduler flag, stop robobs, stop the
     scheduler, stop telescope tracking.  Never raises: it always tries every
-    step (legacy StopAll semantics)."""
+    step."""
 
     kind: ClassVar[str] = "stop_all"
 
