@@ -150,6 +150,60 @@ def test_a_role_without_instruments_raises():
         evaluate_on(Snapshot(time=UT), {"condition": "telescope", "state": "parked"})
 
 
+def azimuths(dome, telescope):
+    """A snapshot with these dome and telescope azimuths."""
+    return Snapshot(
+        time=UT, domes=(readings(az=dome),), telescopes=(readings(az=telescope),)
+    )
+
+
+FOLLOWS = {"condition": "dome", "follows_telescope": True, "tolerance": 5}
+OFF = {"condition": "dome", "follows_telescope": False, "tolerance": 5}
+
+
+def test_dome_follows_telescope_within_the_tolerance():
+    result = evaluate_on(azimuths(102.0, 100.0), FOLLOWS)
+    assert result.passed, result.message
+    assert not evaluate_on(azimuths(102.0, 100.0), OFF).passed
+    result = evaluate_on(azimuths(120.0, 100.0), OFF)
+    assert result == (
+        True,
+        "dome azimuth 120.0 is 20.0 deg from the telescope azimuth 100.0 "
+        "(beyond 5 deg)",
+    )
+    assert not evaluate_on(azimuths(120.0, 100.0), FOLLOWS).passed
+    assert evaluate_on(azimuths(105.0, 100.0), FOLLOWS).passed
+
+
+@pytest.mark.parametrize(("dome", "telescope"), [(358.0, 2.0), (2.0, 358.0)])
+def test_dome_follows_telescope_across_north(dome, telescope):
+    result = evaluate_on(azimuths(dome, telescope), FOLLOWS)
+    assert result.passed, result.message
+    assert "is 4.0 deg from" in result.message
+    assert not evaluate_on(azimuths(dome, (telescope + 180.0) % 360), FOLLOWS).passed
+
+
+def test_dome_follows_telescope_is_unknown_without_an_azimuth():
+    result = evaluate_on(azimuths(TimeoutError("no answer"), 100.0), OFF)
+    assert result == (None, "dome azimuth is unknown: no answer")
+    result = evaluate_on(azimuths(100.0, OSError("port closed")), OFF)
+    assert result == (None, "telescope azimuth is unknown: port closed")
+
+
+def test_dome_follows_telescope_config():
+    assert parse_condition(OFF, "test").to_config() == {**OFF, "tolerance": 5.0}
+    for bad in (
+        {"condition": "dome", "follows_telescope": True},
+        {"condition": "dome", "follows_telescope": True, "tolerance": 0},
+        {"condition": "dome", "follows_telescope": True, "tolerance": 180},
+        {"condition": "dome", "follows_telescope": "maybe", "tolerance": 5},
+        {"condition": "dome", "slit": "open", "tolerance": 5},
+        {"condition": "dome", "slit": "open", "follows_telescope": True},
+    ):
+        with pytest.raises(ConfigError):
+            parse_condition(bad, "test")
+
+
 def test_telescope_reads_the_snapshot_not_the_telescope():
     snapshot = Snapshot(
         time=UT,
