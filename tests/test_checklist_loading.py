@@ -6,6 +6,7 @@ checklist stays as it is."""
 
 import datetime
 import threading
+import time
 
 import pytest
 
@@ -210,6 +211,11 @@ def test_a_start_with_a_failed_file_runs_no_automatic_item(supervisor, tmp_path)
     # manual commands keep working
     assert supervisor.run_action("park")
     assert "park ran" in supervisor.recorder.messages
+    # the status and each manual run repeat the warning
+    assert "no automatic item runs" in supervisor.status_summary()
+    assert supervisor.recorder.messages[1] == (
+        "running 'park': no automatic item runs until a reload loads every file"
+    )
 
     # a reload that also fails changes nothing
     (directory / "weather.yaml").write_text(BAD_DURATION + GOOD.format(name="dew"))
@@ -223,6 +229,7 @@ def test_a_start_with_a_failed_file_runs_no_automatic_item(supervisor, tmp_path)
     (directory / "weather.yaml").write_text(GOOD.format(name="dew"))
     answer = supervisor.reload_checklist()
     assert answer.startswith("checklist loaded: 3 item(s)")
+    assert "no automatic item runs" not in supervisor.status_summary()
     supervisor.engine.run_cycle()
     assert "open_dome ran" in supervisor.recorder.messages
 
@@ -347,3 +354,20 @@ def test_start_survives_two_keys_with_one_name(supervisor, tmp_path):
 
     [failure] = supervisor.recorder.messages
     assert "b.yaml: duplicate item '1'" in failure
+
+
+def test_a_hook_in_the_manual_only_state_sends_no_alert(supervisor, tmp_path):
+    # a hook can fire many times a night: only operator runs repeat the alert
+    directory = tmp_path / "checklist"
+    (directory / "open_close.yaml").write_text(MANUAL.format(name="park"))
+    (directory / "weather.yaml").write_text(BAD_DURATION)
+    supervisor.__start__()
+    assert supervisor.engine.manual_only
+
+    supervisor._run_hook("park")
+
+    deadline = time.monotonic() + 5
+    while "park ran" not in supervisor.recorder.messages:
+        assert time.monotonic() < deadline, "the hook did not run"
+        time.sleep(0.01)
+    assert supervisor.recorder.messages[1:] == ["park ran"]

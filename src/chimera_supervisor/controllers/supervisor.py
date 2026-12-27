@@ -107,8 +107,8 @@ class Supervisor(ChimeraObject):
         self._running = True
         self._shutdown = threading.Event()
         self._trigger = threading.Event()
-        # RLock, not Lock: run_action() takes it, and a checklist response
-        # may itself call back into run_action through ctx.run_action while
+        # RLock, not Lock: _run_item() takes it, and a checklist response
+        # may itself call back into _run_item through ctx.run_action while
         # the cycle already holds it (same thread -> must be reentrant).
         self._cycle_lock = threading.RLock()
         self._worker: threading.Thread | None = None
@@ -370,7 +370,7 @@ class Supervisor(ChimeraObject):
             log=self.log,
             max_weather_age=datetime.timedelta(minutes=float(self["max_weather_age"])),
             resolve=self.get_proxy,
-            run_action=self.run_action,
+            run_action=self._run_item,
         )
 
     # ------------------------------------------------------------------
@@ -418,7 +418,7 @@ class Supervisor(ChimeraObject):
             manual_only = self.engine.manual_only
         if errors:
             if manual_only:
-                outcome = "no automatic item runs until a reload loads every file"
+                outcome = self._MANUAL_ONLY
             else:
                 outcome = "keeping the running checklist"
             verb = "load" if at_start else "reload"
@@ -450,7 +450,22 @@ class Supervisor(ChimeraObject):
     #: before answering "busy" (a cycle can legitimately take proxy_timeout)
     _OPERATOR_LOCK_WAIT = 30.0
 
+    #: what an operator learns while a start with a failed file runs no
+    #: automatic item
+    _MANUAL_ONLY = "no automatic item runs until a reload loads every file"
+
     def run_action(self, name: str) -> bool:
+        """Run an item for an operator (Telegram ``/run``, the CLI ``run``).
+
+        While a start with a failed file runs no automatic item, each manual
+        run alerts the operators again: the alert at start is the only other
+        one, and it is lost when Telegram is not reachable at that time.
+        """
+        if self.engine.manual_only:
+            self._alert(f"running {name!r}: {self._MANUAL_ONLY}")
+        return self._run_item(name)
+
+    def _run_item(self, name: str) -> bool:
         """Run an item's responses immediately (skips its conditions).
 
         Serialised against the checklist cycle: this is reachable from the
@@ -525,7 +540,10 @@ class Supervisor(ChimeraObject):
         return self.store.unlock(instrument, key)
 
     def status_summary(self) -> str:
-        lines = ["Instrument flags:"]
+        lines = []
+        if self.engine.manual_only:
+            lines.append(f"Checklist: {self._MANUAL_ONLY}")
+        lines.append("Instrument flags:")
         for instrument in self.store.instruments():
             flag = self.store.get_flag(instrument)
             keys = self.store.active_keys(instrument) if flag == Flag.LOCK else []
@@ -582,7 +600,7 @@ class Supervisor(ChimeraObject):
         on the bus dispatch pool; running responses (which issue further bus
         requests) inline there can exhaust the pool and deadlock the bus."""
         threading.Thread(
-            target=self.run_action, args=(name,), name=f"hook-{name}", daemon=True
+            target=self._run_item, args=(name,), name=f"hook-{name}", daemon=True
         ).start()
 
     def _watch_tracking_stopped(self, status):

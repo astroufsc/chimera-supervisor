@@ -15,7 +15,9 @@ A load is all or nothing:
   unchanged.
 - At start, when any file fails, the supervisor runs no automatic item until
   a reload loads every file. The manual items of the files that loaded can
-  still run by name, and the event hooks still run.
+  still run by name, and the event hooks still run. Each manual run sends
+  the alert to the operators again, and ``/info`` and the CLI ``status``
+  show this state.
 - Each failure is broadcast to the operators, with the file name and the
   error, and the answer to ``reload`` lists it.
 - A failed load keeps the stored status and ``for:`` timers of every item.

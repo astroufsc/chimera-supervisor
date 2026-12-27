@@ -55,7 +55,10 @@ the supervisor broadcasts which files failed and why, and:
 - on reload, the whole running checklist keeps running unchanged;
 - at start, the engine takes the items of the files that loaded for manual
   runs only (`Engine.load_manual`), and runs no automatic item until a reload
-  loads every file. Manual commands and the event hooks keep working.
+  loads every file. Manual commands and the event hooks keep working. Each
+  manual run (Telegram `/run`, the CLI `run`) broadcasts the alert again, and
+  `status_summary()` (`/info`, the CLI `status`) shows the state. A hook
+  run sends no alert, because a hook can fire many times a night.
 
 Only a load where every file loads replaces the items (`Engine.load`), and
 only that load drops the stored state (`item_state`, `condition_state`) of
