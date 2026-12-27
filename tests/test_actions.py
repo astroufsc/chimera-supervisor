@@ -41,12 +41,15 @@ def test_dome_close_slit_always_closes():
     run({"action": "dome", "do": "close_slit"}, ctx)
     assert not ctx.domes[0].slit_open
     assert ctx.flags.active_keys("dome") == ["rain"]
+    assert ctx.notifier.messages == ["Closing dome slit..."]
 
 
 def test_dome_close_slit_skipped_when_closed():
     ctx = make_context()
     run({"action": "dome", "do": "close_slit"}, ctx)
     assert "close_slit" not in ctx.domes[0].calls
+    # nothing is sent, so nothing is announced
+    assert ctx.notifier.messages == []
 
 
 def test_dome_close_slit_sent_after_failed_read(caplog):

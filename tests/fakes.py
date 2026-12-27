@@ -4,6 +4,7 @@
 """Lightweight instrument fakes for the test suite (no chimera bus needed)."""
 
 import datetime
+import threading
 
 from chimera.core.exceptions import RequestTimeoutException
 
@@ -126,6 +127,37 @@ class FakeDome(Faults):
     def slew_to_az(self, az):
         self.calls.append(f"slew_to_az:{az:.1f}")
         self.azimuth = az
+
+
+class SlowDome(FakeDome):
+    """A dome whose slit opens until the test releases it."""
+
+    def __init__(self):
+        super().__init__()
+        self.moving = threading.Event()
+        self.release = threading.Event()
+
+    def open_slit(self):
+        super().open_slit()
+        self.moving.set()
+        self.release.wait(10)
+
+
+class SlowClosingDome(FakeDome):
+    """A dome whose slit closes until the test releases it.  Like a chimera
+    dome, ``close_slit`` returns when the slit is closed, and the slit reads
+    open until then."""
+
+    def __init__(self):
+        super().__init__()
+        self.moving = threading.Event()
+        self.release = threading.Event()
+
+    def close_slit(self):
+        self.calls.append("close_slit")
+        self.moving.set()
+        self.release.wait(10)
+        self.slit_open = False
 
 
 class FakeTelescope(Faults):

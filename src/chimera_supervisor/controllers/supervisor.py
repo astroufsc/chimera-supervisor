@@ -9,11 +9,14 @@ the operator API (used by the CLI and the Telegram bot).  All checklist logic
 lives in :mod:`chimera_supervisor.core`.
 """
 
+import dataclasses
 import datetime
 import logging
 import logging.handlers
 import os
+import queue
 import threading
+from collections.abc import Callable
 
 from chimera.controllers.scheduler.status import SchedulerStatus
 from chimera.core.chimeraobject import ChimeraObject
@@ -22,10 +25,14 @@ from chimera.core.event import event
 from chimera.interfaces.telescope import TelescopeStatus
 
 from chimera_supervisor.core import checklist, snapshot, weather
+from chimera_supervisor.core.actions import Action
+from chimera_supervisor.core.checklist import ChecklistItem
+from chimera_supervisor.core.commands import CommandLock
 from chimera_supervisor.core.context import Context, ScriptGroups
 from chimera_supervisor.core.engine import Engine, Observer
-from chimera_supervisor.core.exceptions import ConfigError
+from chimera_supervisor.core.exceptions import CheckAbortedError, ConfigError
 from chimera_supervisor.core.flags import InstrumentOperationFlag as Flag
+from chimera_supervisor.core.loop import Loop
 from chimera_supervisor.notification import NullNotifier
 from chimera_supervisor.persistence.state import StateStore
 
@@ -57,6 +64,11 @@ _ROLE_CONTEXT_ATTR = {
     "weatherstations": "weather_stations",
 }
 
+#: the roles that the safety snapshot reads only when a safety item has a
+#: condition of the same kind; it always reads the domes and the weather
+#: stations
+_SAFETY_READS_ON_DEMAND = ("telescope", "scheduler", "robobs")
+
 #: roles that get one flag PER instance (``weatherstations_01``, …). Every
 #: other role is addressed by its bare name from actions and conditions.
 _PLURAL_FLAG_ROLES = ("weatherstations",)
@@ -78,6 +90,9 @@ class Supervisor(ChimeraObject):
         "checklist_dir": os.path.join(SYSTEM_CONFIG_DIRECTORY, "supervisor"),
         # runtime state (flags, lock keys, item status)
         "state_db": os.path.join(SYSTEM_CONFIG_DIRECTORY, "supervisor_state.db"),
+        # each loop rewrites <heartbeat_file>.<loop> after each cycle; None:
+        # supervisor_heartbeat in the directory of state_db
+        "heartbeat_file": None,
         "telegram_token": None,
         "telegram_broadcast_ids": None,  # chat ids: YAML list or comma-separated
         "telegram_listen_ids": None,  # chat ids allowed to answer questions
@@ -97,22 +112,42 @@ class Supervisor(ChimeraObject):
         # bound on each read of the snapshot taken at the start of every
         # cycle (seconds); the reads have their own proxies
         "read_timeout": 10.0,
+        # the safety items run on their own thread, a cycle every
+        # safety_period seconds, with reads bound by safety_read_timeout
+        "safety_period": 10.0,
+        "safety_read_timeout": 5.0,
+        # the main loop waits at most this long for one response (seconds);
+        # a response with a longer timeout of its own gets that timeout and
+        # one more minute
+        "response_deadline": 900.0,
     }
 
     def __init__(self):
         super().__init__()
         self.store: StateStore | None = None
+        #: evaluates the items that are not safety items, on the main loop
         self.engine: Engine | None = None
+        #: evaluates the safety items, on the safety loop
+        self.safety_engine: Engine | None = None
         self.notifier = NullNotifier()
         self._locations: dict[str, list[str]] = {}
         self._running = True
-        self._shutdown = threading.Event()
+        # set when the main loop must run a cycle of its engine
         self._trigger = threading.Event()
-        # RLock, not Lock: _run_item() takes it, and a checklist response
-        # may itself call back into _run_item through ctx.run_action while
-        # the cycle already holds it (same thread -> must be reentrant).
+        # held by the main loop while it runs a job or a cycle, so that a
+        # reload does not change the items or the context in the middle of one
         self._cycle_lock = threading.RLock()
-        self._worker: threading.Thread | None = None
+        # held by a safety cycle, so that a reload does not change the items
+        # or the context of the safety engine in the middle of one
+        self._safety_lock = threading.Lock()
+        # the jobs of the main loop, in their order: the responses that the
+        # safety engine hands off, the items run by name and the event hooks
+        self._jobs: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        # one lock for the dome and telescope commands of both loops; every
+        # context gets this one, also after a reload
+        self._commands = CommandLock()
+        self._main_loop: Loop | None = None
+        self._safety_loop: Loop | None = None
         # every context built here shares it, so __stop__ reaches the
         # scripts of a context that a reload has replaced
         self._scripts = ScriptGroups()
@@ -165,17 +200,19 @@ class Supervisor(ChimeraObject):
                 ),
             ),
             log=self.log,
+            safety=False,
+            response_deadline=float(self["response_deadline"]),
         )
+        self._setup_loops()
         self._load_checklist(at_start=True)
 
         # event subscription happens on the first control() tick: during
         # __start__ the bus is not serving yet, so proxies can't resolve
         self._events_connected = False
 
-        self._worker = threading.Thread(
-            target=self._work_loop, name="supervisor-engine", daemon=True
-        )
-        self._worker.start()
+        # the safety loop starts on the first control() tick, once its
+        # context has proxies
+        self._main_loop.start()
 
         self.set_hz(self["freq"])
 
@@ -187,16 +224,16 @@ class Supervisor(ChimeraObject):
             self.notifier.start()
 
     def __stop__(self):
-        self._shutdown.set()
-        if self.engine is not None:
-            self.engine.abort()
+        for engine in (self.engine, self.safety_engine):
+            if engine is not None:
+                engine.abort()
         # a script outlives the supervisor otherwise, and the next start could
-        # run a second copy of it; the kill also ends a run that the worker
+        # run a second copy of it; the kill also ends a run that a loop
         # waits for
         self._scripts.kill()
-        self._trigger.set()
-        if self._worker is not None:
-            self._worker.join(timeout=5)
+        for loop in (self._safety_loop, self._main_loop):
+            if loop is not None:
+                loop.stop()
         if hasattr(self.notifier, "stop"):
             try:
                 self.notifier.stop()
@@ -216,8 +253,9 @@ class Supervisor(ChimeraObject):
             # connected here: during __start__ the bus is not serving yet, so
             # get_proxy() fails and every role silently came up empty - a
             # supervisor that looks healthy while supervising nothing.
-            with self._cycle_lock:
-                self.engine.ctx = self._build_context()
+            with self._cycle_lock, self._safety_lock:
+                self._set_contexts()
+            self._safety_loop.start()
             missing = self._verify_roles()
             if missing:
                 message = (
@@ -233,20 +271,136 @@ class Supervisor(ChimeraObject):
             self.log.info("event subscription done; scheduling first checklist cycle")
         self.log.debug("control tick: triggering checklist cycle")
         self._trigger.set()
+        self._main_loop.wake()
         return True
 
-    def _work_loop(self):
-        while not self._shutdown.is_set():
-            if not self._trigger.wait(timeout=1.0):
-                continue
-            self._trigger.clear()
-            if not self._running or self._shutdown.is_set():
-                continue
+    def _setup_loops(self):
+        """The safety engine, over the items, the state store and the
+        observer of the main engine, and the two loops: the safety loop
+        runs the safety engine every ``safety_period`` seconds, and the main
+        loop runs the main engine.  ``reload_checklist`` gives the safety
+        engine its items and context."""
+        self.safety_engine = Engine(
+            ctx=Context(),
+            store=self.store,
+            observer=self.engine.observer,
+            log=self.log,
+            safety=True,
+            hand_off=self._hand_off,
+        )
+        heartbeat = self._heartbeat_file()
+        self._main_loop = Loop(
+            "main",
+            self._main_cycle,
+            self.log,
+            self.broadcast,
+            heartbeat=f"{heartbeat}.main",
+        )
+        self._safety_loop = Loop(
+            "safety",
+            self._safety_cycle,
+            self.log,
+            self.broadcast,
+            period=float(self["safety_period"]),
+            heartbeat=f"{heartbeat}.safety",
+        )
+        # while a response runs, the heartbeat of its loop gives the time
+        # that it may take, so that a long response does not look like a
+        # hang: its deadline on the main loop, and on the safety loop
+        # proxy_timeout, the bound of a command
+        self.engine.response_started = self._main_loop.beat
+        self.safety_engine.response_started = self._safety_loop.beat
+        self.safety_engine.response_bound = float(self["proxy_timeout"])
+
+    def _main_cycle(self):
+        """One turn of the main loop: the jobs on its queue, in order, then
+        a cycle of the main engine when one is due."""
+        self._run_jobs()
+        if not self._trigger.is_set():
+            return
+        self._trigger.clear()
+        if not self._running:
+            return
+        with self._cycle_lock:
+            # clear the stop of an earlier cycle first, then test again:
+            # run_cycle() does not clear must_stop, so a stop that comes
+            # after this test ends the cycle, and a stop that came while
+            # this thread waited for the lock runs no cycle
+            self.engine.must_stop.clear()
+            if not self._running:
+                return
+            try:
+                self.engine.run_cycle()
+            except CheckAbortedError:
+                self.log.info("checklist cycle aborted")
+
+    def _safety_cycle(self):
+        """One cycle of the safety engine: its snapshot, then the safety
+        items."""
+        if not self._running:
+            return
+        with self._safety_lock:
+            # clear the stop of an earlier cycle first, then test again, as
+            # the main loop does
+            self.safety_engine.must_stop.clear()
+            if not self._running:
+                return
+            try:
+                self.safety_engine.run_cycle()
+            except CheckAbortedError:
+                self.log.info("safety cycle aborted")
+
+    def _hand_off(self, item: ChecklistItem, responses: list[Action]) -> None:
+        """Queue the responses of a safety item that the safety loop does
+        not run itself, for the main loop."""
+        self.log.info(
+            "[%s] %s handed to the main loop",
+            item.name,
+            ", ".join(response.kind for response in responses),
+        )
+        self._queue(lambda: self._run_handed_off(item, responses))
+
+    def _run_handed_off(self, item: ChecklistItem, responses: list[Action]) -> None:
+        """Run on the main loop the responses that a safety item handed off.
+        They are the end of an automatic item, so they do not run while the
+        checklist is stopped, and a stop ends them before the next response.
+        The test reads ``_running``: the main loop clears ``must_stop``
+        before it tests ``_running``, so ``must_stop`` can be clear while the
+        checklist is stopped."""
+        if not self._running:
+            self.log.info(
+                "[%s] handed-off responses skipped: the checklist is stopped",
+                item.name,
+            )
+            return
+        try:
+            self.engine.run_responses(item, responses, stoppable=True)
+        except CheckAbortedError:
+            self.log.info("[%s] handed-off responses stopped", item.name)
+
+    def _queue(self, job: Callable[[], None]) -> None:
+        """Put a job on the queue of the main loop, and wake it."""
+        self._jobs.put(job)
+        self._main_loop.wake()
+
+    def _run_jobs(self):
+        """Run the jobs on the queue, one at a time, until it is empty."""
+        while True:
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                return
             with self._cycle_lock:
-                try:
-                    self.engine.run_cycle()
-                except Exception:
-                    self.log.exception("checklist cycle failed")
+                job()
+
+    def _heartbeat_file(self) -> str:
+        """The path that the names of the heartbeat files of the loops
+        start with."""
+        configured = self["heartbeat_file"]
+        if configured:
+            return os.path.expanduser(str(configured))
+        state_dir = os.path.dirname(os.path.expanduser(str(self["state_db"])))
+        return os.path.join(state_dir, "supervisor_heartbeat")
 
     # ------------------------------------------------------------------
     # wiring
@@ -373,8 +527,42 @@ class Supervisor(ChimeraObject):
             out[index] = frozenset(quantities)
         return out
 
+    def _set_contexts(self) -> None:
+        """New contexts for both engines.  The caller holds both cycle
+        locks."""
+        self.engine.ctx = self._build_context()
+        self.safety_engine.ctx = self._safety_context(
+            self.engine.ctx, self.engine.items
+        )
+
+    def _safety_context(self, ctx: Context, items: list[ChecklistItem]) -> Context:
+        """The context of the safety engine: the command proxies, the flags
+        and the notifier of ``ctx``, with a site and reader proxies of its
+        own that wait at most ``safety_read_timeout``.  Its snapshot reads
+        the domes and the weather stations, and the telescopes, schedulers
+        or robobs only when a safety item has a condition of that kind."""
+        timeout = float(self["safety_read_timeout"])
+        kinds = {
+            condition.kind
+            for item in items
+            if item.safety
+            for condition in item.conditions
+        }
+        roles = ["dome", "weatherstations"]
+        roles += [role for role in _SAFETY_READS_ON_DEMAND if role in kinds]
+        return dataclasses.replace(
+            ctx,
+            site=(self._proxies("site", timeout) or [None])[0],
+            readers={_ROLE_CONTEXT_ATTR[r]: self._proxies(r, timeout) for r in roles},
+            read_timeout=timeout,
+            snapshot=None,
+        )
+
     def _build_context(self) -> Context:
         read_timeout = float(self["read_timeout"])
+        # a command waits for the one before it at most as long as a
+        # command proxy waits for its answer
+        self._commands.timeout = float(self["proxy_timeout"])
         readers = {
             attribute: self._proxies(role, read_timeout)
             for role, attribute in _ROLE_CONTEXT_ATTR.items()
@@ -390,6 +578,7 @@ class Supervisor(ChimeraObject):
             robobs=self._proxies("robobs"),
             flags=self.store,
             notifier=self.notifier,
+            commands=self._commands,
             log=self.log,
             readers=readers,
             read_timeout=read_timeout,
@@ -398,7 +587,7 @@ class Supervisor(ChimeraObject):
             script_output_dir=_SCRIPT_OUTPUT_DIR,
             scripts=self._scripts,
             resolve=self.get_proxy,
-            run_action=self._run_item,
+            run_action=self._queue_item,
         )
 
     # ------------------------------------------------------------------
@@ -421,17 +610,19 @@ class Supervisor(ChimeraObject):
     def _load_checklist(self, at_start: bool) -> str:
         """Load every checklist YAML from checklist_dir, all or nothing.
 
-        When every file loads, the engine runs the new items.  When any file
-        fails, the failures are broadcast and the engine keeps its items, with
-        their stored status and timers.  At start the engine has no items
-        yet: it takes the items of the files that loaded for manual runs
-        only, and runs no automatic item until a reload loads every file.
+        When every file loads, the engines run the new items.  When any file
+        fails, the failures are broadcast and the engines keep their items,
+        with their stored status and timers.  At start the engines have no
+        items yet: they take the items of the files that loaded for manual
+        runs only, and neither loop runs an automatic item until a reload
+        loads every file.
         """
         directory = os.path.expanduser(str(self["checklist_dir"]))
-        # one lock from the read of the files until the engine has the new
-        # items: two reloads at the same time then load in turn, and the one
-        # that read the files last also sets the items last
-        with self._cycle_lock:
+        # the locks of both loops from the read of the files until the
+        # engines have the new items: two reloads at the same time then load
+        # in turn, and the one that read the files last also sets the items
+        # last
+        with self._cycle_lock, self._safety_lock:
             try:
                 loaded = checklist.load_directory(directory)
                 errors = [str(error) for error in loaded.errors.values()]
@@ -439,10 +630,15 @@ class Supervisor(ChimeraObject):
                 loaded = checklist.LoadedChecklist()
                 errors = [str(e)]
             if not errors:
-                self.engine.ctx = self._build_context()
                 self.engine.load(loaded.items)
             elif at_start:
                 self.engine.load_manual(loaded.items)
+            if not errors or at_start:
+                # the same item objects, so that activate and deactivate
+                # reach both engines, and the same manual-only state
+                self.safety_engine.items = self.engine.items
+                self.safety_engine.manual_only = self.engine.manual_only
+                self._set_contexts()
             manual_only = self.engine.manual_only
         if errors:
             if manual_only:
@@ -475,16 +671,13 @@ class Supervisor(ChimeraObject):
         self.log.info(message)
         return message
 
-    #: how long an operator command waits for the current checklist cycle
-    #: before answering "busy" (a cycle can legitimately take proxy_timeout)
-    _OPERATOR_LOCK_WAIT = 30.0
-
     #: what an operator learns while a start with a failed file runs no
     #: automatic item
     _MANUAL_ONLY = "no automatic item runs until a reload loads every file"
 
     def run_action(self, name: str) -> bool:
-        """Run an item for an operator (Telegram ``/run``, the CLI ``run``).
+        """Queue an item for an operator (Telegram ``/run``, the CLI ``run``),
+        as :meth:`_queue_item` does.
 
         While a start with a failed file runs no automatic item, each manual
         run alerts the operators again: the alert at start is the only other
@@ -492,32 +685,30 @@ class Supervisor(ChimeraObject):
         """
         if self.engine.manual_only:
             self._alert(f"running {name!r}: {self._MANUAL_ONLY}")
-        return self._run_item(name)
+        return self._queue_item(name)
 
-    def _run_item(self, name: str) -> bool:
-        """Run an item's responses immediately (skips its conditions).
-
-        Serialised against the checklist cycle: this is reachable from the
-        Telegram thread, from _run_hook threads and from the CLI over the
-        bus, none of which held _cycle_lock, so `/run park_telescope` could
-        drive the same telescope and dome proxies as a concurrent
-        open_dome_at_sunset — or run while reload_checklist was swapping
-        engine.items and engine.ctx underneath it.
-
-        The wait is BOUNDED: an operator command that cannot get in says so
-        instead of hanging the bot behind a slow cycle.
-        """
-        if not self._cycle_lock.acquire(timeout=self._OPERATOR_LOCK_WAIT):
-            self.log.warning(
-                "run_action(%r): checklist cycle still busy after %.0f s; refusing",
-                name,
-                self._OPERATOR_LOCK_WAIT,
-            )
+    def _queue_item(self, name: str) -> bool:
+        """Queue an item's responses for the main loop (its conditions are
+        skipped) and return at once: True when the item exists.  The main
+        loop runs them after the jobs before them, and broadcasts whether
+        they succeeded."""
+        if self.engine.item(name) is None:
+            self.log.warning("run_action: no item named %r", name)
             return False
+        self.log.info("run_action(%r): queued for the main loop", name)
+        self._queue(lambda: self._run_item(name, report=True))
+        return True
+
+    def _run_item(self, name: str, report: bool) -> None:
+        """Run an item's responses on the main loop; with ``report``,
+        broadcast whether they succeeded."""
+        ok = self.engine.run_action(name)
+        if not report:
+            return
         try:
-            return self.engine.run_action(name)
-        finally:
-            self._cycle_lock.release()
+            self.notifier.broadcast(f"{name!r} {'finished' if ok else 'FAILED'}.")
+        except Exception:
+            self.log.exception("could not broadcast the result of %r", name)
 
     def items(self) -> list[str]:
         return [item.name for item in self.engine.items]
@@ -547,16 +738,24 @@ class Supervisor(ChimeraObject):
 
     def start_checklist(self) -> bool:
         self._running = True
+        # a start ends the stop: the main loop runs its jobs before its next
+        # cycle clears must_stop, and a must_stop left from the stop would
+        # end the responses that the safety loop hands off after the start
+        self.engine.must_stop.clear()
+        self.safety_engine.must_stop.clear()
         return True
 
     def stop_checklist(self) -> bool:
         self._running = False
         self.engine.abort()
+        self.safety_engine.abort()
         return True
 
     def wakeup(self) -> bool:
-        """Trigger a checklist cycle right now."""
+        """Trigger a cycle of each loop right now."""
         self._trigger.set()
+        self._main_loop.wake()
+        self._safety_loop.wake()
         return True
 
     def get_flag(self, instrument: str) -> str:
@@ -617,12 +816,24 @@ class Supervisor(ChimeraObject):
             self.log.warning("could not subscribe to scheduler events: %s", e)
 
     def _run_hook(self, name: str):
-        """Run an event-hook item on its own thread.  Event watchers execute
+        """Queue an event-hook item for the main loop.  Event watchers execute
         on the bus dispatch pool; running responses (which issue further bus
         requests) inline there can exhaust the pool and deadlock the bus."""
-        threading.Thread(
-            target=self._run_item, args=(name,), name=f"hook-{name}", daemon=True
-        ).start()
+        self.log.info("hook %r: queued for the main loop", name)
+        self._queue(lambda: self._hook(name))
+
+    def _hook(self, name: str) -> None:
+        """Run an event hook on the main loop, unless the checklist is
+        stopped or the item is inactive: a hook runs by itself, like an
+        automatic item.  The test runs when the main loop takes the job, so
+        a stop that comes while the hook waits on the queue also skips it."""
+        item = self.engine.item(name)
+        if not self._running:
+            self.log.warning("hook %r skipped: the checklist is stopped", name)
+        elif item is not None and not item.active:
+            self.log.warning("hook %r skipped: the item is inactive", name)
+        else:
+            self._run_item(name, report=False)
 
     def _watch_tracking_stopped(self, status):
         # status OK is deliberately NOT broadcast: the scheduler stops

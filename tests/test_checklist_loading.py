@@ -191,6 +191,13 @@ def supervisor(make_supervisor):
     return make_supervisor()
 
 
+def wait_for(predicate, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return predicate()
+
+
 def store_status(supervisor, name, status):
     """Give an item a stored status, as an earlier cycle would."""
     supervisor.store.update_item(
@@ -219,9 +226,9 @@ def test_a_start_with_a_failed_file_runs_no_automatic_item(supervisor, tmp_path)
     store_status(supervisor, "open_dome", False)
     supervisor.engine.run_cycle()
     assert "open_dome ran" not in supervisor.recorder.messages
-    # manual commands keep working
+    # manual commands keep working: the main loop runs them
     assert supervisor.run_action("park")
-    assert "park ran" in supervisor.recorder.messages
+    assert wait_for(lambda: "park ran" in supervisor.recorder.messages)
     # the status and each manual run repeat the warning
     assert "no automatic item runs" in supervisor.status_summary()
     assert supervisor.recorder.messages[1] == (
