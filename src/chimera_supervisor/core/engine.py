@@ -137,9 +137,16 @@ class Engine:
                 raise CheckAbortedError("checklist cycle aborted")
             if not item.active or not item.automatic:
                 continue
+            since = [
+                self.store.get_since(item.name, index)
+                for index in range(len(item.conditions))
+            ]
             try:
                 self.evaluate_item(item)
             except CheckAbortedError:
+                # the item did not end: put its `for:` timers back
+                for index, value in enumerate(since):
+                    self.store.set_since(item.name, index, value)
                 raise
             except Exception:
                 self.log.exception("error evaluating item %r", item.name)

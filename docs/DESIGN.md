@@ -328,7 +328,8 @@ an `ask_operator` answer. The item is not recorded as done, so after a start
 it runs again from its first response if its conditions still hold. A
 manual `run_action` (`/run`) does not read `must_stop`, so it still works
 while the checklist is stopped. A stop ends an event hook that runs in the
-same way.
+same way. It also puts back the `for:` timers of the item that it ended, so
+the item does not wait for them again.
 
 `stop_checklist` sets `_running` to False before it sets `must_stop`. The
 worker clears `must_stop` under the cycle lock before it tests `_running`,

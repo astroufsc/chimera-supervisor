@@ -305,6 +305,26 @@ def test_for_timer_does_not_accumulate_behind_a_failing_condition():
     assert dome.calls == ["close_slit"]
 
 
+def test_a_stop_that_ends_an_item_keeps_its_for_timer():
+    engine, ctx = make_engine(GATED_FOR)
+    dome = ctx.domes[0]
+    dome.slit_open = True
+    ctx.weather_stations[0].values["sky_transparency"] = 33.0
+    engine.run_cycle()  # starts the timer
+    advance(ctx, minutes=31)
+
+    # a stop that comes after the conditions passed, before the response
+    engine.observer.item_status_changed = lambda item, status: engine.abort()
+    with pytest.raises(CheckAbortedError):
+        engine.run_cycle()
+    engine.observer.item_status_changed = None
+    engine.must_stop.clear()  # the checklist is started
+
+    advance(ctx, minutes=1)
+    engine.run_cycle()
+    assert dome.calls == ["close_slit"]
+
+
 OPEN_UP = """
 open_up:
   conditions:
