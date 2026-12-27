@@ -12,9 +12,11 @@ survive a restart:
 
 Plain stdlib ``sqlite3`` — see docs/DESIGN.md for why SQLAlchemy was dropped
 here.  All methods are thread-safe (single connection guarded by a lock,
-WAL journal).
+WAL journal).  A flag method that reads and then writes holds the lock for
+all its statements and runs them in one transaction.
 """
 
+import contextlib
 import datetime
 import pathlib
 import sqlite3
@@ -123,37 +125,61 @@ class StateStore:
         ``register_instrument`` is the only writer.
         """
         with self._lock:
-            row = self._conn.execute(
-                "SELECT flag FROM instrument_flags WHERE instrument = ?", (instrument,)
-            ).fetchone()
+            return self._read_flag(instrument)
+
+    @contextlib.contextmanager
+    def _transaction(self):
+        """Hold the lock and one sqlite transaction around a whole method.
+
+        The engine, the operator commands and the controller's bus methods
+        write flags from different threads.  A method that decides from what it read must not let
+        another writer run between that read and its own write, and its
+        writes commit together or roll back together.
+        """
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            yield
+
+    # The _read_* and _write_flag helpers run inside a caller's lock.
+
+    def _read_flag(self, instrument: str) -> Flag:
+        row = self._conn.execute(
+            "SELECT flag FROM instrument_flags WHERE instrument = ?", (instrument,)
+        ).fetchone()
         if row is None:
             return Flag.UNSET
         return Flag.parse(row[0])
 
+    def _read_keys(self, instrument: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT key FROM lock_keys WHERE instrument = ? AND active = 1 ORDER BY key",
+            (instrument,),
+        ).fetchall()
+        return [row[0] for row in rows]
+
     def _write_flag(self, instrument: str, flag: Flag) -> None:
         now = _iso(_utcnow())
-        with self._lock, self._conn:
-            self._conn.execute(
-                "INSERT INTO instrument_flags (instrument, flag, last_update, last_change)"
-                " VALUES (?, ?, ?, ?)"
-                " ON CONFLICT(instrument) DO UPDATE SET"
-                "   last_change = CASE WHEN flag != excluded.flag THEN excluded.last_update"
-                "                      ELSE last_change END,"
-                "   flag = excluded.flag,"
-                "   last_update = excluded.last_update",
-                (instrument, flag.value, now, now),
-            )
+        self._conn.execute(
+            "INSERT INTO instrument_flags (instrument, flag, last_update, last_change)"
+            " VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(instrument) DO UPDATE SET"
+            "   last_change = CASE WHEN flag != excluded.flag THEN excluded.last_update"
+            "                      ELSE last_change END,"
+            "   flag = excluded.flag,"
+            "   last_update = excluded.last_update",
+            (instrument, flag.value, now, now),
+        )
 
     def set_flag(self, instrument: str, flag: Flag) -> None:
         """Change a flag.  Locked instruments refuse plain flag changes —
         use unlock() with the right key."""
-        current = self.get_flag(instrument)
-        if current == Flag.LOCK and flag != Flag.LOCK:
-            raise StatusUpdateError(
-                f"{instrument} is locked (keys: {self.active_keys(instrument)}); "
-                "unlock it before changing its flag"
-            )
-        self._write_flag(instrument, flag)
+        with self._transaction():
+            if self._read_flag(instrument) == Flag.LOCK and flag != Flag.LOCK:
+                raise StatusUpdateError(
+                    f"{instrument} is locked (keys: {self._read_keys(instrument)}); "
+                    "unlock it before changing its flag"
+                )
+            self._write_flag(instrument, flag)
 
     def lock(self, instrument: str, key: str) -> None:
         """Lock an instrument with a named key (adds the key if already
@@ -161,13 +187,13 @@ class StateStore:
         if not key:
             raise StatusUpdateError(f"cannot lock {instrument} with an empty key")
         now = _iso(_utcnow())
-        with self._lock, self._conn:
+        with self._transaction():
             self._conn.execute(
                 "INSERT INTO lock_keys (instrument, key, active, updated) VALUES (?, ?, 1, ?)"
                 " ON CONFLICT(instrument, key) DO UPDATE SET active = 1, updated = excluded.updated",
                 (instrument, key, now),
             )
-        self._write_flag(instrument, Flag.LOCK)
+            self._write_flag(instrument, Flag.LOCK)
 
     def unlock(self, instrument: str, key: str) -> bool:
         """Release one key.  Returns True when the instrument became fully
@@ -175,31 +201,29 @@ class StateStore:
         when it wasn't locked or didn't hold that key (a no-op, so periodic
         unlock items don't produce noise); raises StatusUpdateError when the
         key was released but other keys still hold the lock."""
-        if self.get_flag(instrument) != Flag.LOCK:
-            return False
-        if key not in self.active_keys(instrument):
-            return False
         now = _iso(_utcnow())
-        with self._lock, self._conn:
+        with self._transaction():
+            if self._read_flag(instrument) != Flag.LOCK:
+                return False
+            if key not in self._read_keys(instrument):
+                return False
             self._conn.execute(
                 "UPDATE lock_keys SET active = 0, updated = ? WHERE instrument = ? AND key = ?",
                 (now, instrument, key),
             )
-        remaining = self.active_keys(instrument)
+            remaining = self._read_keys(instrument)
+            if not remaining:
+                self._write_flag(instrument, Flag.CLOSE)
         if remaining:
+            # raised after the commit: the release of this key stands
             raise StatusUpdateError(
                 f"{instrument}: released key {key!r}, still locked with key(s) {remaining}"
             )
-        self._write_flag(instrument, Flag.CLOSE)
         return True
 
     def active_keys(self, instrument: str) -> list[str]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT key FROM lock_keys WHERE instrument = ? AND active = 1 ORDER BY key",
-                (instrument,),
-            ).fetchall()
-        return [row[0] for row in rows]
+            return self._read_keys(instrument)
 
     def has_key(self, instrument: str, key: str) -> bool:
         return self.get_flag(instrument) == Flag.LOCK and key in self.active_keys(
