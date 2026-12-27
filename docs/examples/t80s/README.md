@@ -55,7 +55,7 @@ automatically every cycle); "manual" items only run via `/run` or `/list`.
 | `manager_openatsunset.yaml` | **OpenDomeAtSunset** (active, eager), OpposeSun (manual) | The evening open: from sunset−2h, if dome closed, site ready and dome unlocked → set flags, unpark, open slit, dome tracking, fans on, building lamp off, dome opposing sun, open cover, webcam photo | **Translate** — the core of the daily cycle |
 | `manager_opendomeflapatnightstart.yaml` | **OpenDomeFlapAtNightStart** (active) | 30 min before twilight end: open flap + cover, fans off, M1 fan off, lamp-off script, start robobs | **Translate** (drop script/robobs) |
 | `manager_closeatsunrise.yaml` | **LockDomeOnSunrise** (active) | At sunrise+6m: stop everything, fans on for drying, close cover+slit, dome to 90°, park, lock dome `sunup`, load bias queue into the scheduler and run it, send two webcam photos | **Translate** — closes the daily cycle; scheduler part works against the fake camera with chimera's `sample-sched.yaml`. Note: nothing in the active set ever releases the `sunup` lock (an operator did); the server set adds an automatic dusk unlock so the cycle is autonomous |
-| `manager_checktelescopeparked.yaml` | **CheckTelescopeParked** (active) | Telescope parked but flag not `close` → fix the flag | **Translate** — keeps the flag board honest |
+| `manager_checktelescopeparked.yaml` | **CheckTelescopeParked** (active) | Telescope parked but flag not `close` → fix the flag | Skip — 2.0 reads the telescope state each cycle and keeps no copy in a flag |
 | `manager_lockall.yaml` | **CloseOnHumidity**, **CloseOnDew**, **CloseOnWind** (active), TransparencyLock (inactive) | The weather watchdogs: humidity > 85 %, dew gap < 4 °C or wind > 16 m/s (unless already locked with that key) → fans off, stop all, close cover + slit, lock dome with the matching key | **Translate** — the heart of the safety system. Supersedes the older per-condition files below |
 | `manager_closeondew.yaml` | CloseOnDew, DailightCloseOnDew (active) | Older split version of the dew watchdog (open-dome close + closed-dome daytime lock) | Skip — superseded by `lockall`; daytime variant folded into the set |
 | `manager_closeonwind.yaml` | CloseOnWind, DailightOnWind (active) | Same for wind | Skip — superseded by `lockall` |
@@ -130,6 +130,6 @@ With the fake weather station (humidity = 40·cos(hour·π/12)+60 %, dew point
 To deploy this set on a fake-observatory test server: copy
 `checklist/*.yaml` into the supervisor's `checklist_dir`, run
 `chimera-supervisor validate <dir>`, then `chimera-supervisor reload`.
-Bootstrap note: the evening open requires the `site` flag to be `ready`
-(at T80S an operator procedure set it once); set it once with
-`set_flag` or a one-off checklist item.
+The evening open requires the `site` flag to be `ready`, which it is
+while the site holds no lock key, so a new state database needs no flag
+set by hand.

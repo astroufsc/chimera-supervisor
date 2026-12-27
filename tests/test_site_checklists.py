@@ -30,7 +30,7 @@ EXPECTED = {
             "dome_checks.yaml": 2,
             "night_progress.yaml": 3,
             "open_close.yaml": 7,
-            "operator_procedures.yaml": 7,
+            "operator_procedures.yaml": 6,
             "opop_refresh.yaml": 1,
             "qc.yaml": 4,
             "robobs.yaml": 4,
@@ -43,7 +43,7 @@ EXPECTED = {
         },
         40,
     ),
-    "t80s": ({"production.yaml": 55}, 37),
+    "t80s": ({"production.yaml": 54}, 36),
 }
 
 #: the items marked ``safety: true``, active or not

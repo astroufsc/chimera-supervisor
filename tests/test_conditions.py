@@ -412,15 +412,15 @@ def test_threshold_requires_exactly_one_direction():
 
 def test_flag_is_and_is_not():
     ctx = make_context()
-    ctx.flags.set_flag("dome", Flag.READY)
+    ctx.flags.set_flag("SkyFlat", Flag.READY)
     assert evaluate(
-        {"condition": "flag", "instrument": "dome", "is": "ready"}, ctx
+        {"condition": "flag", "instrument": "SkyFlat", "is": "ready"}, ctx
     ).passed
     assert evaluate(
-        {"condition": "flag", "instrument": "dome", "is_not": "lock"}, ctx
+        {"condition": "flag", "instrument": "SkyFlat", "is_not": "lock"}, ctx
     ).passed
     assert not evaluate(
-        {"condition": "flag", "instrument": "dome", "is": "close"}, ctx
+        {"condition": "flag", "instrument": "SkyFlat", "is": "close"}, ctx
     ).passed
 
 

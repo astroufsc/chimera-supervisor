@@ -84,17 +84,18 @@ def test_supervisor_over_the_bus(observatory):
     assert proxy.items() == ["notify_when_parked", "park_it"]
     assert proxy.manual_items() == ["park_it"]
     assert proxy.safety_items() == []
-    assert "telescope: unset" in proxy.status_summary()
+    # a role flag holds only lock keys: with none held it is ready
+    assert "telescope: ready" in proxy.status_summary()
 
-    # manual procedure over RPC: parks the fake telescope, flag goes close
+    # manual procedure over RPC: parks the fake telescope, writes no flag
     assert proxy.run_action("park_it") is True
-    assert proxy.get_flag("telescope") == "close"
+    assert proxy.get_flag("telescope") == "ready"
 
     # named locks over RPC
     proxy.lock_instrument("dome", "testkey")
     assert proxy.get_flag("dome") == "lock"
-    assert proxy.unlock_instrument("dome", "testkey") is True
-    assert proxy.get_flag("dome") == "close"
+    assert proxy.unlock_instrument("dome", "testkey") == []
+    assert proxy.get_flag("dome") == "ready"
 
     # live reload
     assert "2 item(s)" in proxy.reload_checklist()

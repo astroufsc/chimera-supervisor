@@ -41,17 +41,8 @@ checklist:
         instrument: dome
         is_not: lock
     responses:
-      - action: set_flag
-        instrument: site
-        flag: ready
-      - action: set_flag
-        instrument: scheduler
-        flag: ready
       - action: telescope
         do: unpark
-      - action: set_flag
-        instrument: dome
-        flag: ready
       - action: dome
         do: open_slit
       - action: dome
@@ -131,17 +122,3 @@ checklist:
       - action: send_photo
         url: https://picsum.photos/320/240
         message: closed at sunrise
-
-  check_telescope_parked:
-    # from manager_checktelescopeparked.yaml / manager_checkws.yaml
-    description: Telescope parked but flag not close -> fix the flag
-    conditions:
-      - condition: telescope
-        state: parked
-      - condition: flag
-        instrument: telescope
-        is_not: close
-    responses:
-      - action: set_flag
-        instrument: telescope
-        flag: close

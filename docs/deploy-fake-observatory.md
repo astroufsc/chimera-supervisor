@@ -177,15 +177,6 @@ checklist:
       - condition: humidity
         below: 85
     responses:
-      - action: set_flag
-        instrument: site
-        flag: ready
-      - action: set_flag
-        instrument: telescope
-        flag: ready
-      - action: set_flag
-        instrument: dome
-        flag: ready
       - action: telescope
         do: unpark
       - action: dome
@@ -244,9 +235,6 @@ checklist:
       - action: unlock
         instrument: dome
         key: humidity
-      - action: set_flag
-        instrument: dome
-        flag: ready
 
   park_now:
     description: Manual procedure for operators

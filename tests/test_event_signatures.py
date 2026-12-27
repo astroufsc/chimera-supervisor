@@ -21,14 +21,13 @@ only ever reported status OK, many times a night.)
 import inspect
 
 import pytest
-from chimera.interfaces.telescope import TelescopePark, TelescopeSlew, TelescopeTracking
+from chimera.interfaces.telescope import TelescopePark, TelescopeTracking
 
 from chimera_supervisor.controllers.supervisor import Supervisor
 
 #: (event owner, event name, supervisor handler) - mirrors the subscriptions
 #: made in Supervisor._connect_telescope_events
 TELESCOPE_EVENTS = [
-    (TelescopeSlew, "slew_begin", "_watch_slew_begin"),
     (TelescopeTracking, "tracking_stopped", "_watch_tracking_stopped"),
     (TelescopePark, "park_complete", "_watch_park_complete"),
     (TelescopePark, "unpark_complete", "_watch_unpark_complete"),

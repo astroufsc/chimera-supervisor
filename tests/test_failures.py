@@ -102,7 +102,6 @@ def test_failed_slit_read_still_sends_the_close(how):
     ctx = make_context()
     dome = ctx.domes[0]
     dome.slit_open = True
-    ctx.flags.set_flag("dome", Flag.OPERATING)
     break_method(dome, "is_slit_open", how)
 
     parse_action({"action": "dome", "do": "close_slit"}, "test").execute(ctx)
@@ -115,6 +114,7 @@ def test_failed_slit_read_still_sends_the_close(how):
 
 @pytest.mark.parametrize("how", ["raise", "hang"])
 def test_failed_close_command(how):
+    """A failed close writes no flag: the dome flag holds only lock keys."""
     ctx = make_context()
     dome = ctx.domes[0]
     dome.slit_open = True
@@ -125,7 +125,7 @@ def test_failed_close_command(how):
 
     assert dome.failed == ["close_slit"]
     assert dome.slit_open
-    assert ctx.flags.get_flag("dome") == Flag.ERROR
+    assert ctx.flags.get_flag("dome") == Flag.READY
 
 
 def test_hung_telescope_command_is_not_an_action_error():
@@ -143,15 +143,15 @@ def test_stop_all_tries_every_step_when_each_one_hangs():
     robobs.hang("stop")
     scheduler.hang("stop")
     telescope.hang("is_tracking")
-    ctx.flags.set_flag("robobs", Flag.OPERATING)
 
     parse_action({"action": "stop_all"}, "test").execute(ctx)
 
     assert robobs.failed == ["stop"]
     assert scheduler.failed == ["stop"]
     assert telescope.failed == ["is_tracking"]
+    # no flag records the stop
     assert ctx.flags.get_flag("robobs") == Flag.READY
-    assert ctx.flags.get_flag("scheduler") == Flag.CLOSE
+    assert ctx.flags.get_flag("scheduler") == Flag.READY
 
 
 # ----------------------------------------------------------------------
