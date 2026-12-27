@@ -23,7 +23,9 @@ A checklist file is a mapping of item names to definitions::
             instrument: dome
             key: dew
 
-(The ``checklist:`` wrapper is optional.)  Items with no ``conditions:`` are
+(The ``checklist:`` wrapper is optional.)  A top-level ``safety:`` key is
+not an item: it is the section of the safety rules (see core.rules), and
+only one file of a directory may have it.  Items with no ``conditions:`` are
 manual actions: they never run automatically and can be triggered by name
 (CLI ``run-action`` or Telegram ``/run``) — except the event hooks below,
 which the supervisor fires by itself.  ``menu: false`` keeps a manual item
@@ -35,10 +37,12 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from chimera_supervisor.core import rules
 from chimera_supervisor.core.actions import Action, parse_action
 from chimera_supervisor.core.conditions import Condition, parse_condition
 from chimera_supervisor.core.exceptions import ConfigError
 from chimera_supervisor.core.parsing import as_bool, as_choice, check_keys
+from chimera_supervisor.core.rules import Rules
 
 _ITEM_KEYS = {
     "description",
@@ -191,6 +195,8 @@ def parse_document(doc: object, source: str) -> list[ChecklistItem]:
     items = []
     names: set[str] = set()
     for name, cfg in body.items():
+        if body is doc and name == rules.SECTION:
+            continue
         # YAML keeps keys such as 1 and "1" apart, but both give the item
         # name "1"
         if str(name) in names:
@@ -258,6 +264,9 @@ class LoadedChecklist:
     files: dict[str, list[ChecklistItem]] = field(default_factory=dict)
     #: file path -> why that file failed to load
     errors: dict[str, ConfigError] = field(default_factory=dict)
+    #: the ``safety:`` section of the file that has it, None when no file
+    #: that loaded has one
+    rules: Rules | None = None
 
     @property
     def items(self) -> list[ChecklistItem]:
@@ -270,8 +279,10 @@ def load_directory(directory: str | pathlib.Path) -> LoadedChecklist:
 
     A file that fails to parse, or that repeats an item name of a file loaded
     before it (in name order), is left out as a whole and reported in
-    :attr:`LoadedChecklist.errors`.  The other files load.  The caller
-    decides what a failed file means for the whole checklist.
+    :attr:`LoadedChecklist.errors`.  So is a file with a second ``safety:``
+    section, and the file of the section when its open procedure names no
+    item that loaded.  The other files load.  The caller decides what a
+    failed file means for the whole checklist.
 
     A missing directory is a configuration error, not an empty checklist:
     globbing it would load nothing and report success.
@@ -290,7 +301,8 @@ def load_directory(directory: str | pathlib.Path) -> LoadedChecklist:
             continue
         source = str(path)
         try:
-            items = load_file(path)
+            doc = read_document(path)
+            items = parse_document(doc, source)
             for item in items:
                 if item.name in seen:
                     raise ConfigError(
@@ -298,11 +310,31 @@ def load_directory(directory: str | pathlib.Path) -> LoadedChecklist:
                         f"(already defined in {seen[item.name]})",
                         source=source,
                     )
+            section = rules.read_section(doc, source)
+            if section is not None and loaded.rules is not None:
+                raise ConfigError(
+                    f"a second {rules.SECTION!r} section (the first is in "
+                    f"{loaded.rules.source}); only one file may have it",
+                    source=source,
+                )
         except ConfigError as e:
             loaded.errors[source] = e
             continue
         loaded.files[source] = items
         seen.update((item.name, source) for item in items)
+        if section is not None:
+            loaded.rules = section
+    section = loaded.rules
+    if section is not None and section.open is not None:
+        if section.open.procedure not in seen:
+            # an error of the file of the section, which is left out
+            loaded.errors[section.source] = ConfigError(
+                f"{rules.SECTION}: open: procedure: no item named "
+                f"{section.open.procedure!r}",
+                source=section.source,
+            )
+            del loaded.files[section.source]
+            loaded.rules = None
     return loaded
 
 

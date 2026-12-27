@@ -1,5 +1,18 @@
 # Sanitized copy of checklist/production.yaml from the t80s repository.
 # Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+safety:
+  humidity:
+    close_above: 85
+    reopen_below: 70
+    reopen_after: 30m
+  dew_gap:
+    close_below: 4
+    reopen_above: 5
+    reopen_after: 30m
+  wind:
+    close_above: 16
+    reopen_below: 13
+    reopen_after: 1h
 checklist:
   CheckWS02_OK:
     description: manager_checklist.db list id 15

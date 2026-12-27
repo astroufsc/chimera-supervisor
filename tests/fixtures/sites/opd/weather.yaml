@@ -1,5 +1,22 @@
 # Sanitized copy of checklist/weather.yaml from the lna40 repository.
 # Made by tests/fixtures/sites/refresh.py: do not edit by hand.
+safety:
+  humidity:
+    close_above: 98
+    reopen_below: 97
+    reopen_after: 15m
+  wind:
+    close_above: 16
+    reopen_below: 13
+    reopen_after: 1h
+  rain:
+    close_when: raining
+    reopen_after: 30m
+  transparency:
+    close_below: 35
+    reopen_above: 40
+    reopen_after: 15m
+    action: stop
 checklist:
   close_on_rain:
     description: Rain with the dome open -> close, stop and lock the site (key rain)
