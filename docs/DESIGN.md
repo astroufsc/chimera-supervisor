@@ -334,6 +334,8 @@ same way.
 worker clears `must_stop` under the cycle lock before it tests `_running`,
 and `run_cycle()` does not clear it. A stop that comes after that test thus
 ends the cycle, and an abort while the checklist runs ends one cycle only.
+`start_checklist` clears `must_stop` and triggers a cycle, so an item that
+the stop did not end yet goes on.
 
 Commands are only accepted from the configured chat ids (the legacy bot
 accepted `/run` from anyone). A command that is more than 2 minutes old when

@@ -363,6 +363,17 @@ def test_a_stop_ends_an_event_hook_that_runs(supervisor):
     assert messages == ["scheduler hook ran"]
 
 
+def test_a_start_after_a_stop_lets_the_item_that_runs_go_on(supervisor):
+    def stop_and_start():
+        supervisor.stop_checklist("ana")
+        supervisor.start_checklist("ana")
+
+    messages = run_hook_with(supervisor, stop_and_start)
+
+    assert messages == ["scheduler hook ran", "scheduler hook ended"]
+    assert supervisor._trigger.is_set()  # a cycle starts at once
+
+
 class WatchedLock:
     """A reentrant lock that sets ``waiting`` when a thread starts to wait
     for it in a ``with`` block."""

@@ -639,6 +639,8 @@ class Supervisor(ChimeraObject):
     def start_checklist(self, by: str = "") -> bool:
         with self._switch_lock:
             self._running = True
+            # the item that a stop did not end yet goes on
+            self.engine.must_stop.clear()
             stopped, self._stopped = self._stopped, None
         if stopped is not None:
             since, _ = stopped
@@ -646,6 +648,7 @@ class Supervisor(ChimeraObject):
                 f"Checklist STARTED again{_by(by)}; it was stopped since "
                 f"{_since(since, self._now())}."
             )
+        self._trigger.set()
         return True
 
     def stop_checklist(self, by: str = "") -> bool:
