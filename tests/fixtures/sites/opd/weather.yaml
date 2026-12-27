@@ -3,6 +3,7 @@
 checklist:
   close_on_rain:
     description: Rain with the dome open -> close, stop and lock the site (key rain)
+    safety: true
     conditions:
     - condition: rain
       state: raining
@@ -26,6 +27,7 @@ checklist:
       message: LNA 40 cm - RAIN, dome closed and site locked
   lock_on_rain:
     description: Rain while closed -> hold the rain lock
+    safety: true
     conditions:
     - condition: rain
       state: raining
@@ -63,6 +65,7 @@ checklist:
       flag: ready
   close_on_humidity:
     description: Humidity above 98% with the dome open -> close and lock (key humidity)
+    safety: true
     conditions:
     - condition: weather_station
       station: 0
@@ -91,6 +94,7 @@ checklist:
       message: LNA 40 cm - closed on high humidity
   lock_on_humidity:
     description: Humidity above 98% while closed -> hold the humidity lock
+    safety: true
     conditions:
     - condition: weather_station
       station: 0
@@ -125,6 +129,7 @@ checklist:
       flag: ready
   close_on_wind:
     description: Wind above 16 m/s -> close everything and lock (key wind)
+    safety: true
     conditions:
     - condition: weather_station
       station: 0
@@ -168,6 +173,7 @@ checklist:
       flag: ready
   transparency_lock_day:
     description: Transparency below 35% while closed -> lock the site
+    safety: true
     conditions:
     - condition: transparency
       below: 35
@@ -204,6 +210,7 @@ checklist:
       flag: ready
   transparency_lock_night:
     description: Transparency below 35% with the dome open -> stop and lock the site
+    safety: true
     conditions:
     - condition: transparency
       below: 35
