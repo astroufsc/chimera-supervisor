@@ -55,17 +55,28 @@ class Notifier(Protocol):
         ...
 
 
+def _all_pids() -> list[int]:
+    """The ids of every process: from /proc where there is one (Linux, also
+    without ps), else from ps."""
+    if os.path.isdir("/proc"):
+        return [int(name) for name in os.listdir("/proc") if name.isdigit()]
+    ps = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, timeout=10)
+    return [int(pid) for pid in ps.stdout.split()]
+
+
 def kill_session(sid: int) -> None:
     """Kill the process group ``sid``, then the processes of its session that
     left the group."""
     with contextlib.suppress(OSError):
         os.killpg(sid, signal.SIGKILL)
-    with contextlib.suppress(OSError):  # without ps, only the group is killed
-        pids = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True)
-        for pid in map(int, pids.stdout.split()):
-            with contextlib.suppress(OSError):
-                if os.getsid(pid) == sid:
-                    os.kill(pid, signal.SIGKILL)
+    try:
+        pids = _all_pids()
+    except (OSError, subprocess.SubprocessError):
+        return  # no list of processes: only the group is killed
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            if os.getsid(pid) == sid:
+                os.kill(pid, signal.SIGKILL)
 
 
 class ScriptGroups:

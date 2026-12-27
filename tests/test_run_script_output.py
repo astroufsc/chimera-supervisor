@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -428,6 +429,30 @@ def python_child(tmp_path, body):
 
 
 def test_the_timeout_kills_a_child_that_left_the_process_group(tmp_path):
+    alive = tmp_path / "alive"
+    path = python_child(
+        tmp_path,
+        "os.setpgid(0, 0)\n"
+        "for _ in range(100):\n"
+        f"    pathlib.Path({str(alive)!r}).touch()\n"
+        "    time.sleep(0.05)",
+    )
+
+    with pytest.raises(ActionError, match="timed out"):
+        run({"action": "run_script", "path": path, "timeout": 1}, make_context())
+
+    alive.unlink(missing_ok=True)
+    time.sleep(0.3)
+    assert not alive.exists()
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc"), reason="needs /proc")
+def test_the_session_kill_does_not_need_ps(tmp_path, monkeypatch):
+    # where there is /proc, the kill finds the processes of the session there
+    def no_ps(*args, **kwargs):
+        raise FileNotFoundError("ps")
+
+    monkeypatch.setattr(subprocess, "run", no_ps)
     alive = tmp_path / "alive"
     path = python_child(
         tmp_path,
